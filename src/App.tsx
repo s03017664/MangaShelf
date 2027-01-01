@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
-import { BookMarked, Moon, Settings, Sun, Upload } from 'lucide-react';
+import { BookMarked, HardDrive, Loader2, Moon, Settings, Sun, Upload } from 'lucide-react';
 import { APP_NAME, APP_VERSION } from './constants/version';
 import {
   DEFAULT_SETTINGS,
@@ -9,13 +9,18 @@ import {
   deleteCategory,
   getAllBooks,
   getAllCategories,
-  getBookFile,
   getSettings,
   putBook,
-  putBookFile,
   putCategory,
   saveSettings,
 } from './services/db';
+import {
+  deleteBookBinary,
+  getBookBinaryAsBlob,
+  isNativeFileStorage,
+  migrateIdbFilesToNative,
+  saveBookBinary,
+} from './services/fileStorage';
 import { extractPdfMetaAndCover } from './services/pdfEngine';
 import type {
   AppSettings,
@@ -26,6 +31,7 @@ import type {
   ImportProgress,
   MangaBook,
   MangaCategory,
+  MigrationProgress,
   SortDirection,
   SortField,
 } from './types';
@@ -81,6 +87,13 @@ export function App() {
     errors: [],
   });
 
+  const [migrationProgress, setMigrationProgress] = useState<MigrationProgress>({
+    active: false,
+    total: 0,
+    completed: 0,
+    currentTitle: '',
+  });
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const refreshLibrary = useCallback(async () => {
@@ -104,8 +117,18 @@ export function App() {
         setLocked(true);
       }
       setReady(true);
+
+      // Android Native: seamlessly migrate any legacy IndexedDB PDFs into Directory.Data/comics/
+      if (isNativeFileStorage()) {
+        const result = await migrateIdbFilesToNative((prog) => {
+          setMigrationProgress(prog);
+        });
+        if (result.migratedCount > 0) {
+          await refreshLibrary();
+        }
+      }
     })();
-  }, []);
+  }, [refreshLibrary]);
 
   // Sync theme color meta tag
   useEffect(() => {
@@ -223,17 +246,18 @@ export function App() {
               ? [...existingBook.categoryIds, targetCategoryId]
               : existingBook.categoryIds;
 
+          const { nativeFilePath } = await saveBookBinary(existingBook.id, file);
           const updatedBook: MangaBook = {
             ...existingBook,
             fileSize: file.size,
             contentHash,
+            nativeFilePath: nativeFilePath ?? existingBook.nativeFilePath,
             pageCount,
             coverThumb,
             categoryIds: mergedCats,
             currentPage: Math.min(Math.max(1, existingBook.currentPage || 1), pageCount),
             missingFile: false,
           };
-          await putBookFile(existingBook.id, file);
           await putBook(updatedBook);
         } else {
           const { pageCount, coverThumb } = await extractPdfMetaAndCover(file, 1);
@@ -244,12 +268,14 @@ export function App() {
               ? `${baseTitle} (副本)`
               : baseTitle;
 
+          const { nativeFilePath } = await saveBookBinary(bookId, file);
           const bookRecord: MangaBook = {
             id: bookId,
             fileName: file.name,
             title: finalTitle,
             fileSize: file.size,
             contentHash,
+            nativeFilePath,
             pageCount,
             currentPage: 1,
             categoryIds: targetCategoryId ? [targetCategoryId] : [],
@@ -259,7 +285,6 @@ export function App() {
             lastReadAt: null,
             missingFile: false,
           };
-          await putBookFile(bookId, file);
           await putBook(bookRecord);
         }
       } catch {
@@ -347,7 +372,7 @@ export function App() {
       const legacyCandidates = bySizeNoHash.get(file.size);
       if (legacyCandidates && legacyCandidates.length > 0) {
         for (const legacy of legacyCandidates) {
-          const blob = await getBookFile(legacy.id);
+          const blob = await getBookBinaryAsBlob(legacy);
           if (blob) {
             const legacyHash = await computeFileFingerprint(blob);
             legacy.contentHash = legacyHash;
@@ -482,6 +507,8 @@ export function App() {
   };
 
   const handleDeleteBook = async (bookId: string) => {
+    const target = books.find((b) => b.id === bookId);
+    await deleteBookBinary(bookId, target?.nativeFilePath);
     await deleteBook(bookId);
     setBooks((prev) => prev.filter((b) => b.id !== bookId));
   };
@@ -510,6 +537,8 @@ export function App() {
 
   const handleBatchDelete = async (bookIds: string[]) => {
     for (const id of bookIds) {
+      const target = books.find((b) => b.id === id);
+      await deleteBookBinary(id, target?.nativeFilePath);
       await deleteBook(id);
     }
     const idSet = new Set(bookIds);
@@ -658,6 +687,44 @@ export function App() {
           </div>
         </div>
       </header>
+
+      {/* Android Native Auto-Migration Progress Banner */}
+      {migrationProgress.active && (
+        <div className="mx-auto max-w-7xl px-3 sm:px-5 pt-3">
+          <div
+            className={`rounded-2xl border p-3.5 shadow-lg ${
+              isDark
+                ? 'border-emerald-500/35 bg-emerald-500/12 text-emerald-200'
+                : 'border-emerald-600/35 bg-emerald-100/85 text-emerald-950'
+            }`}
+          >
+            <div className="flex items-center justify-between text-xs font-bold">
+              <span className="flex items-center gap-2">
+                <Loader2 className="h-4 w-4 animate-spin text-emerald-500" />
+                <HardDrive className="h-4 w-4 text-emerald-500" />
+                正在無痛升級本機原生儲存（{migrationProgress.completed} / {migrationProgress.total}）
+              </span>
+              <span>
+                {Math.round(
+                  (migrationProgress.completed / Math.max(1, migrationProgress.total)) * 100
+                )}
+                %
+              </span>
+            </div>
+            <p className="mt-1 truncate text-[11px] opacity-80">
+              正在搬移：{migrationProgress.currentTitle}（完整保留分類、封面與閱讀進度，請勿關閉 App）
+            </p>
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-black/20">
+              <div
+                className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                style={{
+                  width: `${(migrationProgress.completed / Math.max(1, migrationProgress.total)) * 100}%`,
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main Bookshelf */}
       <BookshelfView

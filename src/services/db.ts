@@ -100,6 +100,16 @@ export async function getBookFile(id: string): Promise<Blob | undefined> {
   return record?.blob;
 }
 
+export async function getAllFileKeys(): Promise<string[]> {
+  const db = await getDB();
+  return db.getAllKeys('files');
+}
+
+export async function deleteBookFileOnly(id: string): Promise<void> {
+  const db = await getDB();
+  await db.delete('files', id);
+}
+
 export async function deleteBook(id: string): Promise<void> {
   const db = await getDB();
   const tx = db.transaction(['books', 'files'], 'readwrite');

@@ -1,5 +1,6 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist';
+import type { PdfSource } from './fileStorage';
 
 // Bundle worker locally for 100% offline PWA & Android WebView compatibility
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -17,6 +18,25 @@ export async function openPdfFromBlob(blob: Blob): Promise<PDFDocumentProxy> {
     isEvalSupported: false,
   });
   return loadingTask.promise;
+}
+
+/**
+ * Opens a PDF from either a local Capacitor file URL (streaming/chunked via
+ * `Capacitor.convertFileSrc` on Android Native) or a Blob (IndexedDB on iPad/Web PWA).
+ */
+export async function openPdfFromSource(source: PdfSource): Promise<PDFDocumentProxy> {
+  if (source.type === 'url') {
+    const loadingTask = pdfjsLib.getDocument({
+      url: source.url,
+      rangeChunkSize: 65536,
+      disableAutoFetch: true,
+      disableStream: false,
+      useSystemFonts: true,
+      isEvalSupported: false,
+    });
+    return loadingTask.promise;
+  }
+  return openPdfFromBlob(source.blob);
 }
 
 let supportsWebP: boolean | null = null;

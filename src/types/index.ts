@@ -37,6 +37,8 @@ export interface MangaBook {
   fileSize: number;
   /** File fingerprint: `${fileSize}:${sha256}` for content-based duplicate detection */
   contentHash?: string;
+  /** Relative path under Capacitor Directory.Data (e.g. `comics/<id>.pdf`) on Android native */
+  nativeFilePath?: string;
   pageCount: number;
   currentPage: number;
   categoryIds: string[];
@@ -46,6 +48,13 @@ export interface MangaBook {
   lastReadAt: number | null;
   /** True when restored from JSON backup before the user re-imports the matching PDF file */
   missingFile?: boolean;
+}
+
+export interface MigrationProgress {
+  active: boolean;
+  total: number;
+  completed: number;
+  currentTitle: string;
 }
 
 export type DuplicateResolution = 'skip' | 'overwrite' | 'keepBoth';

@@ -14,7 +14,7 @@ export default defineConfig({
       manifest: {
         name: 'MangaShelf 漫畫書閣',
         short_name: '漫畫書閣',
-        description: '跨平台本地 PDF 漫畫圖書館與沉浸式閱讀器 v1.2.0',
+        description: '跨平台本地 PDF 漫畫圖書館與沉浸式閱讀器 v1.3.0',
         theme_color: '#111114',
         background_color: '#111114',
         display: 'standalone',

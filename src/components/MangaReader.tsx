@@ -14,9 +14,9 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { DoublePageMode, MangaBook, ReaderMode } from '../types';
-import { getBookFile } from '../services/db';
+import { resolveBookPdfSource } from '../services/fileStorage';
 import {
-  openPdfFromBlob,
+  openPdfFromSource,
   releaseCanvasMemory,
   renderPageToCanvas,
   renderPageToCompressedThumb,
@@ -158,11 +158,11 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
 
     void (async () => {
       try {
-        const blob = await getBookFile(book.id);
-        if (!blob) {
+        const source = await resolveBookPdfSource(book);
+        if (!source) {
           throw new Error('找不到本機 PDF 檔案，請回到書架重新匯入該 PDF。');
         }
-        instance = await openPdfFromBlob(blob);
+        instance = await openPdfFromSource(source);
         if (active) {
           setPdfDoc(instance);
           setCurrentPage((prev) => Math.min(Math.max(1, prev), instance!.numPages));
@@ -184,7 +184,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
         void instance.destroy();
       }
     };
-  }, [book.id]);
+  }, [book.id, book.nativeFilePath]);
 
   // Save reading progress immediately whenever currentPage changes
   useEffect(() => {

@@ -18,10 +18,16 @@ import type { AppSettings, MangaBook, MangaShelfBackup } from '../types';
 import {
   cleanupOrphanCache,
   exportBackupData,
+  getAllBooks,
   getStorageStats,
   importBackupData,
   type StorageStats,
 } from '../services/db';
+import {
+  cleanupOrphanNativeFiles,
+  getNativeStorageInfo,
+  isNativeFileStorage,
+} from '../services/fileStorage';
 import {
   generateSalt,
   hashPin,
@@ -49,6 +55,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
 }) => {
   const [stats, setStats] = useState<StorageStats | null>(null);
+  const [nativeStorage, setNativeStorage] = useState<{
+    totalNativeBytes: number;
+    orphanNativeFileCount: number;
+  }>({ totalNativeBytes: 0, orphanNativeFileCount: 0 });
+  const isNative = isNativeFileStorage();
   const [bioInfo, setBioInfo] = useState<{
     available: boolean;
     type: 'native' | 'webauthn' | 'none';
@@ -63,8 +74,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const importJsonRef = useRef<HTMLInputElement | null>(null);
 
   const loadStats = async () => {
-    const s = await getStorageStats();
+    const [s, allBooks] = await Promise.all([getStorageStats(), getAllBooks()]);
     setStats(s);
+    if (isNative) {
+      const validIds = new Set(allBooks.map((b) => b.id));
+      const nativeInfo = await getNativeStorageInfo(validIds);
+      setNativeStorage(nativeInfo);
+    }
   };
 
   useEffect(() => {
@@ -165,9 +181,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleCleanupCache = async () => {
-    const res = await cleanupOrphanCache();
+    const [res, allBooks] = await Promise.all([cleanupOrphanCache(), getAllBooks()]);
+    let removedNative = 0;
+    if (isNative) {
+      const validIds = new Set(allBooks.map((b) => b.id));
+      removedNative = await cleanupOrphanNativeFiles(validIds);
+    }
     await loadStats();
-    showToast(`清理完成：移除 ${res.removedFiles} 個孤立檔案與 ${res.removedCache} 筆快取`);
+    const totalRemovedFiles = res.removedFiles + removedNative;
+    showToast(`清理完成：移除 ${totalRemovedFiles} 個孤立檔案與 ${res.removedCache} 筆快取`);
   };
 
   const handleExportJson = async () => {
@@ -437,25 +459,58 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {stats && (
               <div className="mt-3 space-y-2 text-xs">
-                <div className="flex justify-between">
-                  <span className="opacity-70">已匯入漫畫 PDF 總大小（{books.length} 本）</span>
-                  <span className="font-bold">{formatBytes(stats.totalPdfBytes)}</span>
-                </div>
-                {stats.browserUsageBytes !== null && (
-                  <div className="flex justify-between">
-                    <span className="opacity-70">IndexedDB 總佔用 / 可用配額</span>
-                    <span className="font-semibold">
-                      {formatBytes(stats.browserUsageBytes)}
-                      {stats.browserQuotaBytes ? ` / ${formatBytes(stats.browserQuotaBytes)}` : ''}
-                    </span>
-                  </div>
+                {isNative ? (
+                  <>
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="opacity-75">
+                        已匯入漫畫 PDF 總大小（{books.length} 本）
+                        <span className="block text-[10px] font-semibold text-emerald-500">
+                          本機原生儲存 — 無瀏覽器配額限制
+                        </span>
+                      </span>
+                      <span className="shrink-0 font-bold">
+                        {formatBytes(Math.max(stats.totalPdfBytes, nativeStorage.totalNativeBytes))}
+                      </span>
+                    </div>
+                    {stats.browserUsageBytes !== null && (
+                      <div className="flex justify-between">
+                        <span className="opacity-70">中繼資料與縮圖快取佔用</span>
+                        <span className="font-semibold">
+                          {formatBytes(stats.browserUsageBytes)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between">
+                      <span className="opacity-70">待清理孤立檔案 / 快取</span>
+                      <span>
+                        {stats.orphanFileCount + nativeStorage.orphanNativeFileCount} 檔案 ・{' '}
+                        {stats.cacheEntryCount} 筆快取
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex justify-between">
+                      <span className="opacity-70">已匯入漫畫 PDF 總大小（{books.length} 本）</span>
+                      <span className="font-bold">{formatBytes(stats.totalPdfBytes)}</span>
+                    </div>
+                    {stats.browserUsageBytes !== null && (
+                      <div className="flex justify-between">
+                        <span className="opacity-70">IndexedDB 總佔用 / 可用配額</span>
+                        <span className="font-semibold">
+                          {formatBytes(stats.browserUsageBytes)}
+                          {stats.browserQuotaBytes ? ` / ${formatBytes(stats.browserQuotaBytes)}` : ''}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between">
+                      <span className="opacity-70">待清理孤立檔案 / 快取</span>
+                      <span>
+                        {stats.orphanFileCount} 檔案 ・ {stats.cacheEntryCount} 筆快取
+                      </span>
+                    </div>
+                  </>
                 )}
-                <div className="flex justify-between">
-                  <span className="opacity-70">待清理孤立檔案 / 快取</span>
-                  <span>
-                    {stats.orphanFileCount} 檔案 ・ {stats.cacheEntryCount} 筆快取
-                  </span>
-                </div>
 
                 {books.length > 0 && (
                   <div className="pt-1">

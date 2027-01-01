@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Loader2, RotateCcw, X } from 'lucide-react';
 import type { MangaBook } from '../types';
-import { getBookFile } from '../services/db';
+import { resolveBookPdfSource } from '../services/fileStorage';
 import {
-  openPdfFromBlob,
+  openPdfFromSource,
   renderPageToCompressedThumb,
   type PDFDocumentProxy,
 } from '../services/pdfEngine';
@@ -124,11 +124,11 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = ({
 
     void (async () => {
       try {
-        const blob = await getBookFile(book.id);
-        if (!blob) {
+        const source = await resolveBookPdfSource(book);
+        if (!source) {
           throw new Error('找不到本機 PDF 檔案，請先重新匯入該 PDF');
         }
-        docInstance = await openPdfFromBlob(blob);
+        docInstance = await openPdfFromSource(source);
         if (active) {
           setPdfDoc(docInstance);
           setLoadingDoc(false);
@@ -149,7 +149,7 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = ({
         void docInstance.destroy();
       }
     };
-  }, [book.id]);
+  }, [book.id, book.nativeFilePath]);
 
   const handlePick = async (pageNum: number) => {
     if (!pdfDoc || savingPage !== null) return;
