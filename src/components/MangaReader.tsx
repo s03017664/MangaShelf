@@ -16,12 +16,11 @@ import {
 import type { DoublePageMode, MangaBook, ReaderMode } from '../types';
 import { resolveBookPdfSource } from '../services/fileStorage';
 import {
+  getPageAspectRatio,
   openPdfFromSource,
-  releaseCanvasMemory,
-  renderPageToCanvas,
   renderPageToCompressedThumb,
+  renderPageToObjectUrl,
   type PDFDocumentProxy,
-  type RenderTask,
 } from '../services/pdfEngine';
 
 interface MangaReaderProps {
@@ -38,67 +37,220 @@ interface MangaReaderProps {
   onClose: () => void;
 }
 
-interface PdfPageCanvasProps {
+/**
+ * Isolated, Double-Buffered Vertical Manga Page:
+ * - Renders offscreen to a Blob Object URL (`<img>`), NEVER mutating a live DOM canvas.
+ * - Preloads smoothly via `shouldLoad` (window ±4 pages OR IntersectionObserver 250% margin).
+ * - Only revokes Object URL when `shouldRelease` is true (> 9 pages away), preventing flicker loops.
+ * - Wrapped in React.memo with NO `currentPage` or `showToolbar` prop so UI updates NEVER re-render pages.
+ */
+interface VerticalMangaPageProps {
   pdfDoc: PDFDocumentProxy;
   pageNumber: number;
-  maxWidth: number;
-  maxHeight?: number;
-  active: boolean;
+  targetWidth: number;
+  defaultAspectRatio: number;
+  shouldLoad: boolean;
+  shouldRelease: boolean;
+  scrollRoot: HTMLElement | null;
+  registerPageEl: (pageNum: number, el: HTMLDivElement | null) => void;
 }
 
-const PdfPageCanvas: React.FC<PdfPageCanvasProps> = React.memo(
-  ({ pdfDoc, pageNumber, maxWidth, maxHeight, active }) => {
-    const canvasRef = useRef<HTMLCanvasElement | null>(null);
-    const [rendering, setRendering] = useState(false);
+const VerticalMangaPage: React.FC<VerticalMangaPageProps> = React.memo(
+  ({
+    pdfDoc,
+    pageNumber,
+    targetWidth,
+    defaultAspectRatio,
+    shouldLoad,
+    shouldRelease,
+    scrollRoot,
+    registerPageEl,
+  }) => {
+    const containerRef = useRef<HTMLDivElement | null>(null);
+    const [inBufferZone, setInBufferZone] = useState(false);
+    const [imageUrl, setImageUrl] = useState<string>('');
+    const [aspectRatio, setAspectRatio] = useState<number>(defaultAspectRatio);
 
+    const activeUrlRef = useRef<string>('');
+    const renderedWidthRef = useRef<number>(0);
+
+    // Sync initial defaultAspectRatio only before this page has measured its own exact ratio
     useEffect(() => {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      if (!active) {
-        releaseCanvasMemory(canvas);
+      if (!activeUrlRef.current) {
+        setAspectRatio(defaultAspectRatio);
+      }
+    }, [defaultAspectRatio]);
+
+    // Generous IntersectionObserver (2.5 screens above & below)
+    useEffect(() => {
+      const el = containerRef.current;
+      if (!el || !scrollRoot) return;
+
+      const observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (entry) {
+            setInBufferZone(entry.isIntersecting);
+          }
+        },
+        { root: scrollRoot, rootMargin: '250% 0px 250% 0px', threshold: 0.01 }
+      );
+      observer.observe(el);
+      return () => observer.disconnect();
+    }, [scrollRoot]);
+
+    // Hysteresis release: only revoke when far away (> 9 pages) AND outside observer buffer
+    useEffect(() => {
+      if (shouldRelease && !inBufferZone && activeUrlRef.current) {
+        URL.revokeObjectURL(activeUrlRef.current);
+        activeUrlRef.current = '';
+        renderedWidthRef.current = 0;
+        setImageUrl('');
+      }
+    }, [shouldRelease, inBufferZone]);
+
+    // Offscreen double-buffered render
+    const wantImage = shouldLoad || inBufferZone;
+    useEffect(() => {
+      if (!wantImage) return;
+      // Already rendered at a comparable width -> keep rock-solid, zero re-render!
+      if (activeUrlRef.current && Math.abs(renderedWidthRef.current - targetWidth) < 40) {
         return;
       }
 
-      let cancelled = false;
-      let renderTask: RenderTask | null = null;
-      setRendering(true);
-
-      void renderPageToCanvas(pdfDoc, pageNumber, canvas, maxWidth, 2, maxHeight)
-        .then(({ task }) => {
-          renderTask = task;
-          return task.promise;
+      const controller = new AbortController();
+      void renderPageToObjectUrl(pdfDoc, pageNumber, targetWidth, undefined, controller.signal)
+        .then((result) => {
+          if (controller.signal.aborted) {
+            URL.revokeObjectURL(result.objectUrl);
+            return;
+          }
+          const prevUrl = activeUrlRef.current;
+          activeUrlRef.current = result.objectUrl;
+          renderedWidthRef.current = targetWidth;
+          setAspectRatio(result.aspectRatio);
+          setImageUrl(result.objectUrl);
+          if (prevUrl) {
+            URL.revokeObjectURL(prevUrl);
+          }
         })
         .catch(() => {
-          // Ignore cancellations
-        })
-        .finally(() => {
-          if (!cancelled) setRendering(false);
+          // Aborted cleanly when user jumps far away
         });
 
       return () => {
-        cancelled = true;
-        if (renderTask) {
-          try {
-            renderTask.cancel();
-          } catch {
-            // Ignore
-          }
-        }
-        releaseCanvasMemory(canvas);
+        controller.abort();
       };
-    }, [pdfDoc, pageNumber, maxWidth, maxHeight, active]);
+    }, [wantImage, pdfDoc, pageNumber, targetWidth]);
+
+    // Cleanup on unmount
+    useEffect(() => {
+      return () => {
+        if (activeUrlRef.current) {
+          URL.revokeObjectURL(activeUrlRef.current);
+          activeUrlRef.current = '';
+        }
+      };
+    }, []);
+
+    const lockedHeight = Math.max(180, Math.round(targetWidth * aspectRatio));
 
     return (
-      <div className="relative flex items-center justify-center">
-        {rendering && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <Loader2 className="h-6 w-6 animate-spin text-amber-400/80" />
-          </div>
+      <div
+        ref={(el) => {
+          containerRef.current = el;
+          registerPageEl(pageNumber, el);
+        }}
+        data-page={pageNumber}
+        className="flex w-full justify-center"
+        style={{
+          width: `${targetWidth}px`,
+          maxWidth: '100%',
+          height: `${lockedHeight}px`,
+        }}
+      >
+        {imageUrl ? (
+          <img
+            src={imageUrl}
+            alt={`第 ${pageNumber} 頁`}
+            draggable={false}
+            decoding="async"
+            className="h-full w-full object-contain select-none"
+          />
+        ) : (
+          /* Quiet dark-gray static placeholder — no flashing text */
+          <div className="h-full w-full bg-zinc-900/75" />
         )}
-        <canvas
-          ref={canvasRef}
-          className="block max-h-full max-w-full object-contain shadow-2xl"
-        />
+      </div>
+    );
+  }
+);
+
+/**
+ * Isolated Double-Buffered Single/Double Spread Page (`<img>` via offscreen render).
+ * Retains previous image cleanly until next image finishes offscreen so pages never flash black.
+ */
+interface SpreadMangaPageProps {
+  pdfDoc: PDFDocumentProxy;
+  pageNumber: number;
+  maxWidth: number;
+  maxHeight: number;
+}
+
+const SpreadMangaPage: React.FC<SpreadMangaPageProps> = React.memo(
+  ({ pdfDoc, pageNumber, maxWidth, maxHeight }) => {
+    const [imageUrl, setImageUrl] = useState<string>('');
+    const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
+    const activeUrlRef = useRef<string>('');
+
+    useEffect(() => {
+      const controller = new AbortController();
+      void renderPageToObjectUrl(pdfDoc, pageNumber, maxWidth, maxHeight, controller.signal)
+        .then((res) => {
+          if (controller.signal.aborted) {
+            URL.revokeObjectURL(res.objectUrl);
+            return;
+          }
+          const prev = activeUrlRef.current;
+          activeUrlRef.current = res.objectUrl;
+          setDims({ w: res.cssWidth, h: res.cssHeight });
+          setImageUrl(res.objectUrl);
+          if (prev) URL.revokeObjectURL(prev);
+        })
+        .catch(() => {
+          // Aborted cleanly on rapid page turns
+        });
+
+      return () => {
+        controller.abort();
+      };
+    }, [pdfDoc, pageNumber, maxWidth, maxHeight]);
+
+    useEffect(() => {
+      return () => {
+        if (activeUrlRef.current) {
+          URL.revokeObjectURL(activeUrlRef.current);
+          activeUrlRef.current = '';
+        }
+      };
+    }, []);
+
+    return (
+      <div
+        className="relative flex items-center justify-center bg-zinc-950/60"
+        style={dims ? { width: `${dims.w}px`, height: `${dims.h}px` } : { minWidth: '200px', minHeight: '280px' }}
+      >
+        {imageUrl ? (
+          <img
+            src={imageUrl}
+            alt={`第 ${pageNumber} 頁`}
+            draggable={false}
+            decoding="async"
+            className="h-full w-full object-contain shadow-2xl select-none"
+          />
+        ) : (
+          <div className="h-full w-full bg-zinc-900/60" />
+        )}
       </div>
     );
   }
@@ -114,12 +266,14 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   onClose,
 }) => {
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
+  const [defaultAspectRatio, setDefaultAspectRatio] = useState<number>(1.42);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [currentPage, setCurrentPage] = useState(Math.max(1, book.currentPage || 1));
   const [showToolbar, setShowToolbar] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [viewport, setViewport] = useState({ w: window.innerWidth, h: window.innerHeight });
+  const [scrollRootEl, setScrollRootEl] = useState<HTMLElement | null>(null);
 
   // Gallery-grade zoom, pan & swipe state (strict aspect ratio via uniform GPU scale)
   const [zoom, setZoom] = useState(1);
@@ -131,16 +285,21 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   const [scrubberPage, setScrubberPage] = useState<number | null>(null);
   const [scrubberThumb, setScrubberThumb] = useState<string>('');
 
-  // Gesture refs
+  // Gesture refs (conflict-free across ALL modes including vertical scroll!)
   const pinchStartDist = useRef<number | null>(null);
   const pinchStartZoom = useRef<number>(1);
   const touchStart = useRef<{ x: number; y: number; time: number; panX: number; panY: number } | null>(null);
   const hasDragged = useRef(false);
+  const wasMultiTouch = useRef(false);
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const singleTapTimer = useRef<number | null>(null);
+  const pointerDownPos = useRef<{ x: number; y: number } | null>(null);
 
-  const verticalContainerRef = useRef<HTMLDivElement | null>(null);
   const verticalPageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const registerPageEl = useCallback((pageNum: number, el: HTMLDivElement | null) => {
+    if (el) verticalPageRefs.current.set(pageNum, el);
+    else verticalPageRefs.current.delete(pageNum);
+  }, []);
 
   useEffect(() => {
     const onResize = () => {
@@ -151,7 +310,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Load PDF document
+  // Load PDF document & sample real page aspect ratio immediately to lock vertical heights
   useEffect(() => {
     let active = true;
     let instance: PDFDocumentProxy | null = null;
@@ -163,7 +322,11 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
           throw new Error('找不到本機 PDF 檔案，請回到書架重新匯入該 PDF。');
         }
         instance = await openPdfFromSource(source);
+        // Sample interior page (page 2 if available, else page 1) for accurate locked container height
+        const samplePage = instance.numPages >= 2 ? 2 : 1;
+        const ratio = await getPageAspectRatio(instance, samplePage).catch(() => 1.42);
         if (active) {
+          setDefaultAspectRatio(ratio);
           setPdfDoc(instance);
           setCurrentPage((prev) => Math.min(Math.max(1, prev), instance!.numPages));
           setLoading(false);
@@ -194,7 +357,6 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
 
   const totalPages = pdfDoc?.numPages || book.pageCount || 1;
 
-  // Determine whether double-page spread is active
   const isDoublePage = useMemo(() => {
     if (readerMode === 'vertical') return false;
     if (doublePageMode === 'on') return true;
@@ -202,7 +364,6 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     return viewport.w >= 820 && viewport.w > viewport.h;
   }, [readerMode, doublePageMode, viewport.w, viewport.h]);
 
-  // Compute pages displayed in current spread
   const spreadPages = useMemo(() => {
     if (!isDoublePage) return [currentPage];
     if (currentPage === 1) return [1];
@@ -214,8 +375,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
 
   const canGoNext = useMemo(() => {
     if (isDoublePage) {
-      const maxInSpread = Math.max(...spreadPages);
-      return maxInSpread < totalPages;
+      return Math.max(...spreadPages) < totalPages;
     }
     return currentPage < totalPages;
   }, [isDoublePage, spreadPages, currentPage, totalPages]);
@@ -232,17 +392,16 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       if (direction === 'next' && !canGoNext) {
         setIsAnimating(true);
         setSwipeOffsetX(0);
-        window.setTimeout(() => setIsAnimating(false), 220);
+        window.setTimeout(() => setIsAnimating(false), 200);
         return;
       }
       if (direction === 'prev' && !canGoPrev) {
         setIsAnimating(true);
         setSwipeOffsetX(0);
-        window.setTimeout(() => setIsAnimating(false), 220);
+        window.setTimeout(() => setIsAnimating(false), 200);
         return;
       }
 
-      // Slide direction matches reading mode
       const slideOutSign =
         readerMode === 'rtl'
           ? direction === 'next'
@@ -276,7 +435,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
         resetZoomAndPan();
         setIsAnimating(false);
         setSwipeOffsetX(0);
-      }, 170);
+      }, 160);
     },
     [canGoNext, canGoPrev, isDoublePage, readerMode, resetZoomAndPan, totalPages, viewport.w]
   );
@@ -323,40 +482,51 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     }
   }, []);
 
+  // Scroll to saved page once when opening vertical mode
   useEffect(() => {
     if (readerMode === 'vertical' && pdfDoc) {
-      const t = window.setTimeout(() => scrollToVerticalPage(currentPage), 60);
+      const t = window.setTimeout(() => scrollToVerticalPage(currentPage), 50);
       return () => window.clearTimeout(t);
     }
   }, [readerMode, pdfDoc]);
 
+  // Lightweight scroll-throttled page tracker in vertical mode (no IntersectionObserver feedback loops!)
   useEffect(() => {
-    if (readerMode !== 'vertical' || !pdfDoc || !verticalContainerRef.current) return;
-    const root = verticalContainerRef.current;
+    if (readerMode !== 'vertical' || !pdfDoc || !scrollRootEl) return;
 
-    const observer = new IntersectionObserver(
-      (entries) => {
-        let bestPage = currentPage;
-        let bestRatio = 0;
-        for (const entry of entries) {
-          if (entry.isIntersecting && entry.intersectionRatio > bestRatio) {
-            const p = Number((entry.target as HTMLElement).dataset.page);
-            if (p) {
-              bestRatio = entry.intersectionRatio;
-              bestPage = p;
-            }
-          }
-        }
-        if (bestRatio > 0 && bestPage !== currentPage) {
-          setCurrentPage(bestPage);
-        }
-      },
-      { root, threshold: [0.25, 0.55] }
-    );
+    let rafId = 0;
+    const updateActivePage = () => {
+      rafId = 0;
+      const rootRect = scrollRootEl.getBoundingClientRect();
+      const centerY = rootRect.top + rootRect.height * 0.45;
+      let bestPage = currentPage;
+      let bestDist = Number.POSITIVE_INFINITY;
 
-    verticalPageRefs.current.forEach((el) => observer.observe(el));
-    return () => observer.disconnect();
-  }, [readerMode, pdfDoc, totalPages]);
+      verticalPageRefs.current.forEach((el, p) => {
+        const rect = el.getBoundingClientRect();
+        const mid = (rect.top + rect.bottom) / 2;
+        const dist = Math.abs(mid - centerY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestPage = p;
+        }
+      });
+
+      setCurrentPage((prev) => (prev === bestPage ? prev : bestPage));
+    };
+
+    const onScroll = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(updateActivePage);
+      }
+    };
+
+    scrollRootEl.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      scrollRootEl.removeEventListener('scroll', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [readerMode, pdfDoc, scrollRootEl]);
 
   const toggleFullscreen = async () => {
     try {
@@ -372,7 +542,6 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     }
   };
 
-  // Clamp pan within zoomed bounds
   const clampPan = useCallback(
     (x: number, y: number, targetZoom: number) => {
       if (targetZoom <= 1) return { x: 0, y: 0 };
@@ -386,9 +555,12 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     [viewport.w, viewport.h]
   );
 
-  // Double-tap zoom centered around tap point
   const handleDoubleTap = useCallback(
     (clientX: number, clientY: number) => {
+      if (readerMode === 'vertical') {
+        setZoom((prev) => (prev > 1.05 ? 1 : 1.75));
+        return;
+      }
       setIsAnimating(true);
       if (zoom > 1.05) {
         setZoom(1);
@@ -402,20 +574,21 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       }
       window.setTimeout(() => setIsAnimating(false), 240);
     },
-    [clampPan, viewport.h, viewport.w, zoom]
+    [clampPan, readerMode, viewport.h, viewport.w, zoom]
   );
 
   const handleSingleTapZone = useCallback(
     (clientX: number) => {
       if (readerMode === 'vertical') {
+        // Pure fullscreen toggle anywhere on tap in vertical scroll mode
         setShowToolbar((v) => !v);
         return;
       }
       const relX = clientX / viewport.w;
-      if (zoom <= 1.05 && relX < 0.28) {
+      if (zoom <= 1.05 && relX < 0.25) {
         if (readerMode === 'rtl') goNext();
         else goPrev();
-      } else if (zoom <= 1.05 && relX > 0.72) {
+      } else if (zoom <= 1.05 && relX > 0.75) {
         if (readerMode === 'rtl') goPrev();
         else goNext();
       } else {
@@ -425,22 +598,29 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
     [goNext, goPrev, readerMode, viewport.w, zoom]
   );
 
-  // Gallery-grade Touch Handlers (Pinch-Zoom + Pan + Edge-Guard Swipe + Double-Tap)
+  // Unified Gesture Handlers with Conflict Guard (ALL modes: Vertical + RTL + LTR + Double-Page)
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (readerMode === 'vertical') return;
     setIsAnimating(false);
 
-    if (e.touches.length === 2) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinchStartDist.current = Math.hypot(dx, dy);
-      pinchStartZoom.current = zoom;
-      touchStart.current = null;
+    if (e.touches.length >= 2) {
+      wasMultiTouch.current = true;
       hasDragged.current = true;
+      if (singleTapTimer.current) {
+        window.clearTimeout(singleTapTimer.current);
+        singleTapTimer.current = null;
+      }
+      if (readerMode !== 'vertical') {
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        pinchStartDist.current = Math.hypot(dx, dy);
+        pinchStartZoom.current = zoom;
+      }
+      touchStart.current = null;
       return;
     }
 
     if (e.touches.length === 1) {
+      wasMultiTouch.current = false;
       const t = e.touches[0];
       touchStart.current = {
         x: t.clientX,
@@ -454,15 +634,17 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
-    if (readerMode === 'vertical') return;
-
-    if (e.touches.length === 2 && pinchStartDist.current) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const dist = Math.hypot(dx, dy);
-      const nextZoom = Math.min(3.5, Math.max(1, pinchStartZoom.current * (dist / pinchStartDist.current)));
-      setZoom(nextZoom);
-      setPan((prev) => clampPan(prev.x, prev.y, nextZoom));
+    if (e.touches.length >= 2) {
+      wasMultiTouch.current = true;
+      hasDragged.current = true;
+      if (readerMode !== 'vertical' && pinchStartDist.current) {
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        const dist = Math.hypot(dx, dy);
+        const nextZoom = Math.min(3.5, Math.max(1, pinchStartZoom.current * (dist / pinchStartDist.current)));
+        setZoom(nextZoom);
+        setPan((prev) => clampPan(prev.x, prev.y, nextZoom));
+      }
       return;
     }
 
@@ -471,26 +653,21 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       const dx = t.clientX - touchStart.current.x;
       const dy = t.clientY - touchStart.current.y;
 
-      if (Math.hypot(dx, dy) > 6) {
+      if (Math.hypot(dx, dy) > 8) {
         hasDragged.current = true;
       }
 
+      if (readerMode === 'vertical') return;
+
       if (zoom > 1.05) {
-        // Pan zoomed image; only overscroll into swipeOffsetX once hitting horizontal pan boundary
-        const maxPanX = ((zoom - 1) * viewport.w) / 2;
         const rawX = touchStart.current.panX + dx;
         const rawY = touchStart.current.panY + dy;
         const clamped = clampPan(rawX, rawY, zoom);
         setPan(clamped);
 
         const overscrollX = rawX - clamped.x;
-        if (Math.abs(overscrollX) > 12) {
-          setSwipeOffsetX(overscrollX * 0.45);
-        } else {
-          setSwipeOffsetX(0);
-        }
+        setSwipeOffsetX(Math.abs(overscrollX) > 12 ? overscrollX * 0.45 : 0);
       } else {
-        // Unzoomed gallery swipe with smooth edge damping
         const swipingTowardNext = readerMode === 'rtl' ? dx > 0 : dx < 0;
         const blockedAtEdge = swipingTowardNext ? !canGoNext : !canGoPrev;
         setSwipeOffsetX(blockedAtEdge ? dx * 0.28 : dx);
@@ -499,8 +676,6 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (readerMode === 'vertical') return;
-
     if (pinchStartDist.current) {
       pinchStartDist.current = null;
       if (zoom < 1.06) resetZoomAndPan();
@@ -509,20 +684,21 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
 
     const start = touchStart.current;
     touchStart.current = null;
-    if (!start) return;
+    if (!start || wasMultiTouch.current) return;
 
     const changed = e.changedTouches[0];
     const dx = changed.clientX - start.x;
+    const dy = changed.clientY - start.y;
     const elapsed = Math.max(1, Date.now() - start.time);
-    const velocity = dx / elapsed; // px/ms
+    const velocity = dx / elapsed;
 
-    if (!hasDragged.current) {
-      // Detect double-tap vs single-tap
+    // Pure tap (no drag, no scroll, no pinch) -> double-tap zoom vs single-tap fullscreen UI toggle
+    if (!hasDragged.current && Math.hypot(dx, dy) <= 8 && elapsed < 350) {
       const now = Date.now();
       const last = lastTapRef.current;
       if (
         last &&
-        now - last.time < 280 &&
+        now - last.time < 260 &&
         Math.hypot(changed.clientX - last.x, changed.clientY - last.y) < 36
       ) {
         if (singleTapTimer.current) {
@@ -541,9 +717,10 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       return;
     }
 
-    // Evaluate swipe page turn
+    if (readerMode === 'vertical') return;
+
+    // Swipe page turn evaluation for RTL / LTR
     if (zoom > 1.05) {
-      // Only trigger page turn when dragged well past zoomed image edge
       if (Math.abs(swipeOffsetX) > 65) {
         const towardNext = readerMode === 'rtl' ? swipeOffsetX > 0 : swipeOffsetX < 0;
         turnPageWithAnimation(towardNext ? 'next' : 'prev');
@@ -561,52 +738,71 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       } else {
         setIsAnimating(true);
         setSwipeOffsetX(0);
-        window.setTimeout(() => setIsAnimating(false), 220);
+        window.setTimeout(() => setIsAnimating(false), 200);
       }
     }
   };
 
-  // Desktop mouse click & double-click fallback
+  // Desktop mouse click & double-click with drag guard
+  const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    pointerDownPos.current = { x: e.clientX, y: e.clientY };
+  };
+
   const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    // Touch devices already handled via handleTouchEnd
     if ('ontouchstart' in window && navigator.maxTouchPoints > 0) return;
-    handleSingleTapZone(e.clientX);
+    if (pointerDownPos.current) {
+      const dist = Math.hypot(
+        e.clientX - pointerDownPos.current.x,
+        e.clientY - pointerDownPos.current.y
+      );
+      if (dist > 6) return;
+    }
+    const now = Date.now();
+    const last = lastTapRef.current;
+    if (last && now - last.time < 260) {
+      if (singleTapTimer.current) {
+        window.clearTimeout(singleTapTimer.current);
+        singleTapTimer.current = null;
+      }
+      lastTapRef.current = null;
+      handleDoubleTap(e.clientX, e.clientY);
+      return;
+    }
+    lastTapRef.current = { time: now, x: e.clientX, y: e.clientY };
+    singleTapTimer.current = window.setTimeout(() => {
+      handleSingleTapZone(e.clientX);
+      singleTapTimer.current = null;
+    }, 220);
   };
 
-  const handleStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (readerMode === 'vertical') return;
-    handleDoubleTap(e.clientX, e.clientY);
-  };
-
-  // Strict contain target dimensions (never distorted!)
   const pageBounds = useMemo(() => {
     if (readerMode === 'vertical') {
       return {
-        maxWidth: Math.min(viewport.w - 16, 920),
-        maxHeight: undefined as number | undefined,
+        maxWidth: Math.min(Math.floor((viewport.w - 8) * zoom), 1100),
+        maxHeight: viewport.h,
       };
     }
-    const availH = Math.max(240, viewport.h - 16);
+    const availH = Math.max(240, viewport.h - 8);
     if (isDoublePage && spreadPages.length === 2) {
       return {
-        maxWidth: Math.floor((viewport.w - 24) / 2),
+        maxWidth: Math.floor((viewport.w - 16) / 2),
         maxHeight: availH,
       };
     }
     return {
-      maxWidth: Math.min(viewport.w - 12, 1100),
+      maxWidth: Math.min(viewport.w - 8, 1100),
       maxHeight: availH,
     };
-  }, [readerMode, isDoublePage, spreadPages.length, viewport.w, viewport.h]);
+  }, [readerMode, isDoublePage, spreadPages.length, viewport.w, viewport.h, zoom]);
 
   return (
     <div
       className="fixed inset-0 z-50 flex flex-col bg-black text-zinc-100 select-none overflow-hidden"
       style={{ filter: `brightness(${brightness})` }}
     >
-      {/* Top Immersive Toolbar */}
+      {/* Top Immersive Toolbar — 100% hidden when showToolbar is false */}
       <header
-        className={`fixed inset-x-0 top-0 z-30 flex items-center justify-between gap-2 bg-gradient-to-b from-black/90 via-black/75 to-transparent px-3 pb-5 pt-safe transition-all duration-200 ${
+        className={`fixed inset-x-0 top-0 z-30 flex items-center justify-between gap-2 bg-gradient-to-b from-black/92 via-black/78 to-transparent px-3 pb-5 pt-safe transition-all duration-200 ${
           showToolbar ? 'translate-y-0 opacity-100' : '-translate-y-full opacity-0 pointer-events-none'
         }`}
       >
@@ -691,9 +887,9 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
       {/* Main Reader Stage */}
       <main
         className={`flex-1 ${readerMode === 'vertical' ? 'overflow-y-auto' : 'overflow-hidden touch-none'}`}
-        ref={verticalContainerRef}
+        ref={setScrollRootEl}
+        onMouseDown={handleMouseDown}
         onClick={handleStageClick}
-        onDoubleClick={handleStageDoubleClick}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
@@ -701,7 +897,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
         {loading && (
           <div className="flex h-full flex-col items-center justify-center gap-3 text-zinc-400">
             <Loader2 className="h-8 w-8 animate-spin text-amber-500" />
-            <p className="text-sm">正在載入漫畫頁面...</p>
+            <p className="text-sm">正在載入漫畫...</p>
           </div>
         )}
 
@@ -721,38 +917,27 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
         {pdfDoc && !loading && !error && (
           <>
             {readerMode === 'vertical' ? (
-              <div className="mx-auto flex flex-col items-center gap-2 py-14 px-2">
+              /* Zero-Flicker Double-Buffered Vertical Continuous Scroll */
+              <div className="mx-auto flex flex-col items-center gap-1.5 py-2">
                 {Array.from({ length: totalPages }, (_, i) => i + 1).map((pageNum) => {
-                  const withinWindow = Math.abs(pageNum - currentPage) <= 2;
+                  const dist = Math.abs(pageNum - currentPage);
                   return (
-                    <div
+                    <VerticalMangaPage
                       key={pageNum}
-                      data-page={pageNum}
-                      ref={(el) => {
-                        if (el) verticalPageRefs.current.set(pageNum, el);
-                        else verticalPageRefs.current.delete(pageNum);
-                      }}
-                      className="flex w-full justify-center"
-                      style={{ minHeight: withinWindow ? undefined : '72vh' }}
-                    >
-                      {withinWindow ? (
-                        <PdfPageCanvas
-                          pdfDoc={pdfDoc}
-                          pageNumber={pageNum}
-                          maxWidth={pageBounds.maxWidth}
-                          active={true}
-                        />
-                      ) : (
-                        <div className="flex h-[70vh] w-full max-w-xl items-center justify-center rounded-lg bg-zinc-950 text-xs text-zinc-600">
-                          第 {pageNum} 頁（延遲載入中）
-                        </div>
-                      )}
-                    </div>
+                      pdfDoc={pdfDoc}
+                      pageNumber={pageNum}
+                      targetWidth={pageBounds.maxWidth}
+                      defaultAspectRatio={defaultAspectRatio}
+                      shouldLoad={dist <= 4}
+                      shouldRelease={dist > 9}
+                      scrollRoot={scrollRootEl}
+                      registerPageEl={registerPageEl}
+                    />
                   );
                 })}
               </div>
             ) : (
-              /* Gallery-Grade Single / Double-Page Stage with GPU Swipe + Proportional Zoom */
+              /* Gallery-Grade Single / Double-Page Spread Stage */
               <div className="flex h-full w-full items-center justify-center overflow-hidden">
                 <div
                   className="flex items-center justify-center gap-1 will-change-transform"
@@ -764,13 +949,12 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
                   }}
                 >
                   {spreadPages.map((p) => (
-                    <PdfPageCanvas
-                      key={`${p}-${pageBounds.maxWidth}-${pageBounds.maxHeight}`}
+                    <SpreadMangaPage
+                      key={p}
                       pdfDoc={pdfDoc}
                       pageNumber={p}
                       maxWidth={pageBounds.maxWidth}
                       maxHeight={pageBounds.maxHeight}
-                      active={true}
                     />
                   ))}
                 </div>
@@ -780,13 +964,13 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
         )}
       </main>
 
-      {/* Bottom Scrubber, Zoom & Brightness Bar */}
+      {/* Bottom Scrubber, Zoom & Brightness Bar — 100% hidden when showToolbar is false */}
       <footer
         className={`fixed inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/95 via-black/85 to-transparent px-4 pt-6 pb-safe transition-all duration-200 ${
           showToolbar ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0 pointer-events-none'
         }`}
       >
-        {scrubberPage !== null && (
+        {showToolbar && scrubberPage !== null && (
           <div className="mb-3 flex justify-center">
             <div className="flex flex-col items-center rounded-xl border border-white/15 bg-zinc-900/95 p-2 shadow-2xl">
               <div className="h-32 w-22 overflow-hidden rounded-md bg-zinc-800">
@@ -864,7 +1048,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const next = Math.max(1, Number((zoom - 0.3).toFixed(2)));
+                  const next = Math.max(1, Number((zoom - 0.25).toFixed(2)));
                   setZoom(next);
                   setPan((p) => clampPan(p.x, p.y, next));
                 }}
@@ -883,7 +1067,7 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  const next = Math.min(3.5, Number((zoom + 0.3).toFixed(2)));
+                  const next = Math.min(3.5, Number((zoom + 0.25).toFixed(2)));
                   setZoom(next);
                   setPan((p) => clampPan(p.x, p.y, next));
                 }}
@@ -911,11 +1095,11 @@ export const MangaReader: React.FC<MangaReaderProps> = ({
             <div className="hidden sm:flex items-center gap-1 text-[11px] text-zinc-400">
               {readerMode === 'vertical' ? (
                 <>
-                  <MoveVertical className="h-3.5 w-3.5" /> 連續捲動
+                  <MoveVertical className="h-3.5 w-3.5" /> 單擊純淨全螢幕 ・ 離屏雙緩衝長捲動
                 </>
               ) : (
                 <>
-                  <BookOpen className="h-3.5 w-3.5" /> 左右滑動翻頁 ・ 雙擊/雙指等比例縮放
+                  <BookOpen className="h-3.5 w-3.5" /> 單擊中央切換介面 ・ 滑動翻頁
                 </>
               )}
             </div>

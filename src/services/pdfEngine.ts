@@ -10,6 +10,11 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 
 export type { PDFDocumentProxy, RenderTask };
 
+// Hard pixel caps to prevent mobile/tablet GPU canvas eviction (black screen) on high-DPI scans
+const MAX_RENDER_PIXEL_WIDTH = 2048;
+const MAX_RENDER_PIXEL_HEIGHT = 3200;
+const MAX_DPR = 2;
+
 export async function openPdfFromBlob(blob: Blob): Promise<PDFDocumentProxy> {
   const data = await blob.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({
@@ -88,7 +93,6 @@ export async function renderPageToCompressedThumb(
     return canvas.toDataURL(mime, quality);
   } finally {
     page.cleanup();
-    // Explicitly release backing store memory
     canvas.width = 0;
     canvas.height = 0;
   }
@@ -109,47 +113,164 @@ export async function extractPdfMetaAndCover(
   }
 }
 
-export async function renderPageToCanvas(
+/**
+ * Reads page aspect ratio (height / width) without rendering pixel data.
+ */
+export async function getPageAspectRatio(
+  pdfDoc: PDFDocumentProxy,
+  pageNumber: number
+): Promise<number> {
+  const safePage = Math.min(Math.max(1, pageNumber), pdfDoc.numPages);
+  const page = await pdfDoc.getPage(safePage);
+  const vp = page.getViewport({ scale: 1 });
+  page.cleanup();
+  return vp.width > 0 ? vp.height / vp.width : 1.42;
+}
+
+/**
+ * Simple concurrency limiter (max 2 simultaneous PDF page renders) so high-DPI
+ * 50MB+ PDFs never thrash GPU/RAM or fight over worker threads during fast scrolling.
+ */
+class RenderSemaphore {
+  private active = 0;
+  private queue: Array<() => void> = [];
+  constructor(private readonly maxConcurrent: number) {}
+
+  async acquire(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (this.active < this.maxConcurrent) {
+      this.active++;
+      return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        const idx = this.queue.indexOf(grant);
+        if (idx >= 0) this.queue.splice(idx, 1);
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+      const grant = () => {
+        signal?.removeEventListener('abort', onAbort);
+        this.active++;
+        resolve();
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      this.queue.push(grant);
+    });
+  }
+
+  release(): void {
+    this.active = Math.max(0, this.active - 1);
+    const next = this.queue.shift();
+    if (next) next();
+  }
+}
+
+const pageRenderSemaphore = new RenderSemaphore(2);
+
+/**
+ * Offscreen Double-Buffered Page Renderer:
+ * 1. Renders onto a detached offscreen canvas (never mutating or flashing any live DOM canvas).
+ * 2. Caps pixel dimensions (<= 2048px wide, <= 3200px tall, DPR <= 2) to avoid GPU blackouts.
+ * 3. Encodes to a lightweight Blob Object URL (`canvas.toBlob`), then immediately frees canvas RAM.
+ */
+export async function renderPageToObjectUrl(
   pdfDoc: PDFDocumentProxy,
   pageNumber: number,
-  canvas: HTMLCanvasElement,
   targetCssWidth: number,
-  maxDpr = 2,
-  maxCssHeight?: number
-): Promise<{ task: RenderTask; width: number; height: number }> {
-  const page = await pdfDoc.getPage(pageNumber);
-  const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
-  const unscaled = page.getViewport({ scale: 1 });
-  const widthScale = targetCssWidth / unscaled.width;
-  const heightScale = maxCssHeight ? maxCssHeight / unscaled.height : widthScale;
-  // Strictly preserve original aspect ratio (contain)
-  const cssScale = Math.max(0.2, Math.min(widthScale, heightScale));
-  const cssWidth = Math.floor(unscaled.width * cssScale);
-  const cssHeight = Math.floor(unscaled.height * cssScale);
-  const renderViewport = page.getViewport({ scale: cssScale * dpr });
+  maxCssHeight?: number,
+  signal?: AbortSignal
+): Promise<{ objectUrl: string; aspectRatio: number; cssWidth: number; cssHeight: number }> {
+  await pageRenderSemaphore.acquire(signal);
 
-  canvas.width = Math.max(1, Math.floor(renderViewport.width));
-  canvas.height = Math.max(1, Math.floor(renderViewport.height));
-  canvas.style.width = `${cssWidth}px`;
-  canvas.style.height = `${cssHeight}px`;
+  let canvas: HTMLCanvasElement | null = null;
+  let renderTask: RenderTask | null = null;
 
-  const ctx = canvas.getContext('2d', { alpha: false });
-  if (!ctx) {
-    throw new Error('無法取得 Canvas 繪圖內容');
-  }
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  try {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
-  const task = page.render({ canvasContext: ctx, viewport: renderViewport });
-  task.promise
-    .catch(() => {
-      // Cancelled render tasks reject cleanly
-    })
-    .finally(() => {
+    const safePage = Math.min(Math.max(1, pageNumber), pdfDoc.numPages);
+    const page = await pdfDoc.getPage(safePage);
+
+    if (signal?.aborted) {
       page.cleanup();
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    const unscaled = page.getViewport({ scale: 1 });
+    const aspectRatio = unscaled.width > 0 ? unscaled.height / unscaled.width : 1.42;
+
+    const widthScale = targetCssWidth / unscaled.width;
+    const heightScale = maxCssHeight ? maxCssHeight / unscaled.height : widthScale;
+    const cssScale = Math.max(0.2, Math.min(widthScale, heightScale));
+    const cssWidth = Math.max(1, Math.floor(unscaled.width * cssScale));
+    const cssHeight = Math.max(1, Math.floor(unscaled.height * cssScale));
+
+    // Apply DPR cap (<= 2) and strict max pixel dimensions (<= 2048w x 3200h)
+    const dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+    let renderScale = cssScale * dpr;
+    if (unscaled.width * renderScale > MAX_RENDER_PIXEL_WIDTH) {
+      renderScale = MAX_RENDER_PIXEL_WIDTH / unscaled.width;
+    }
+    if (unscaled.height * renderScale > MAX_RENDER_PIXEL_HEIGHT) {
+      renderScale = Math.min(renderScale, MAX_RENDER_PIXEL_HEIGHT / unscaled.height);
+    }
+
+    const renderViewport = page.getViewport({ scale: Math.max(0.2, renderScale) });
+
+    canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.floor(renderViewport.width));
+    canvas.height = Math.max(1, Math.floor(renderViewport.height));
+
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) {
+      page.cleanup();
+      throw new Error('無法取得 Offscreen Canvas');
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const onAbort = () => {
+      try {
+        renderTask?.cancel();
+      } catch {
+        // Ignore
+      }
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    try {
+      renderTask = page.render({ canvasContext: ctx, viewport: renderViewport });
+      await renderTask.promise;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      page.cleanup();
+    }
+
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    const mime = checkWebPSupport() ? 'image/webp' : 'image/jpeg';
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas!.toBlob(
+        (b) => {
+          if (b) resolve(b);
+          else reject(new Error('無法轉換離屏頁面為圖片'));
+        },
+        mime,
+        0.9
+      );
     });
 
-  return { task, width: cssWidth, height: cssHeight };
+    const objectUrl = URL.createObjectURL(blob);
+    return { objectUrl, aspectRatio, cssWidth, cssHeight };
+  } finally {
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    pageRenderSemaphore.release();
+  }
 }
 
 export function releaseCanvasMemory(canvas: HTMLCanvasElement | null): void {
