@@ -1,26 +1,32 @@
 import React, { useRef } from 'react';
-import { BookOpen, Check, CloudOff, MoreVertical } from 'lucide-react';
-import { getReadingStatus, type MangaBook } from '../types';
+import { BookOpen, Check, CloudOff, MoreVertical, Tag } from 'lucide-react';
+import { getReadingStatus, type MangaBook, type MangaCategory } from '../types';
+import { getCategoryColorTheme } from '../constants/categories';
 import { formatBytes } from '../utils/format';
+import { CategoryIcon } from './CategoryIcon';
 
 interface BookCardProps {
   book: MangaBook;
+  bookCategories: MangaCategory[];
   isDark: boolean;
   selectionMode: boolean;
   isSelected: boolean;
   onOpen: (book: MangaBook) => void;
   onToggleSelect: (bookId: string) => void;
   onOpenMenu: (book: MangaBook) => void;
+  onOpenQuickCategorize: (book: MangaBook) => void;
 }
 
 export const BookCard: React.FC<BookCardProps> = ({
   book,
+  bookCategories,
   isDark,
   selectionMode,
   isSelected,
   onOpen,
   onToggleSelect,
   onOpenMenu,
+  onOpenQuickCategorize,
 }) => {
   const longPressTimer = useRef<number | null>(null);
   const longPressTriggered = useRef(false);
@@ -122,7 +128,7 @@ export const BookCard: React.FC<BookCardProps> = ({
           </span>
         </div>
 
-        {/* Top-right Menu or Selection Checkbox */}
+        {/* Top-right Quick Tag & Menu or Selection Checkbox */}
         {selectionMode ? (
           <div
             className={`absolute right-2 top-2 z-10 flex h-6 w-6 items-center justify-center rounded-full border-2 shadow-md transition ${
@@ -134,17 +140,32 @@ export const BookCard: React.FC<BookCardProps> = ({
             <Check className="h-3.5 w-3.5 stroke-[3]" />
           </div>
         ) : (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenMenu(book);
-            }}
-            aria-label="書籍選單"
-            className="absolute right-1.5 top-1.5 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/55 text-white opacity-90 backdrop-blur-sm transition hover:bg-black/80 sm:opacity-0 sm:group-hover:opacity-100"
-          >
-            <MoreVertical className="h-4 w-4" />
-          </button>
+          <div className="absolute right-1.5 top-1.5 z-10 flex items-center gap-1">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenQuickCategorize(book);
+              }}
+              aria-label="快速歸類"
+              title="一鍵快選歸類"
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-amber-300 backdrop-blur-sm transition hover:bg-amber-500 hover:text-zinc-950"
+            >
+              <Tag className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenMenu(book);
+              }}
+              aria-label="書籍選單"
+              title="編輯書名與更換封面"
+              className="flex h-7 w-7 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-sm transition hover:bg-black/85"
+            >
+              <MoreVertical className="h-4 w-4" />
+            </button>
+          </div>
         )}
 
         {/* Bottom Progress Overlay */}
@@ -166,7 +187,7 @@ export const BookCard: React.FC<BookCardProps> = ({
         </div>
       </div>
 
-      {/* Book Title & Size below cover */}
+      {/* Book Title, Color-coded Category Mini-badges & Size */}
       <div className="mt-2 px-0.5">
         <h3
           className={`line-clamp-2 text-xs sm:text-[13px] font-semibold leading-snug ${
@@ -176,6 +197,32 @@ export const BookCard: React.FC<BookCardProps> = ({
         >
           {book.title}
         </h3>
+
+        {/* Color-coded Category Mini-badges */}
+        {bookCategories.length > 0 && (
+          <div className="mt-1 flex flex-wrap gap-1">
+            {bookCategories.slice(0, 2).map((cat) => {
+              const theme = getCategoryColorTheme(cat.color);
+              return (
+                <span
+                  key={cat.id}
+                  className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[9px] font-semibold leading-none ${
+                    isDark ? theme.badgeDark : theme.badgeLight
+                  }`}
+                >
+                  <CategoryIcon icon={cat.icon} className="h-2.5 w-2.5" />
+                  <span className="max-w-[56px] truncate">{cat.name}</span>
+                </span>
+              );
+            })}
+            {bookCategories.length > 2 && (
+              <span className="rounded-full bg-zinc-500/20 px-1.5 py-0.5 text-[9px] font-semibold opacity-70">
+                +{bookCategories.length - 2}
+              </span>
+            )}
+          </div>
+        )}
+
         <div
           className={`mt-0.5 flex items-center justify-between text-[10px] ${
             isDark ? 'text-zinc-400' : 'text-stone-600'

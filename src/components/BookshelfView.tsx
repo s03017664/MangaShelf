@@ -5,10 +5,12 @@ import {
   BookOpen,
   CheckSquare,
   FolderPlus,
-  FolderTree,
   Grid2x2,
+  Inbox,
+  Layers,
   Loader2,
   Search,
+  Sparkles,
   Square,
   Trash2,
   Upload,
@@ -23,7 +25,9 @@ import {
   type SortDirection,
   type SortField,
 } from '../types';
+import { getCategoryColorTheme } from '../constants/categories';
 import { BookCard } from './BookCard';
+import { CategoryIcon } from './CategoryIcon';
 
 interface BookshelfViewProps {
   books: MangaBook[];
@@ -38,8 +42,9 @@ interface BookshelfViewProps {
   onTriggerImport: () => void;
   onOpenBook: (book: MangaBook) => void;
   onOpenBookMenu: (book: MangaBook) => void;
+  onOpenQuickCategorize: (book: MangaBook) => void;
   onOpenCategoryManager: () => void;
-  onBatchAssignCategory: (bookIds: string[], categoryId: string) => Promise<void>;
+  onBatchMoveToCategory: (bookIds: string[], categoryId: string | null) => Promise<void>;
   onBatchDelete: (bookIds: string[]) => Promise<void>;
 }
 
@@ -74,19 +79,30 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   onTriggerImport,
   onOpenBook,
   onOpenBookMenu,
+  onOpenQuickCategorize,
   onOpenCategoryManager,
-  onBatchAssignCategory,
+  onBatchMoveToCategory,
   onBatchDelete,
 }) => {
-  const [activeCategoryId, setActiveCategoryId] = useState<string>('all');
+  // 'all' | 'uncategorized' | category.id
+  const [activeTab, setActiveTab] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ReadingStatus>('all');
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [showBatchCatPicker, setShowBatchCatPicker] = useState(false);
 
   const autoCols = useResponsiveAutoColumns();
   const effectiveCols = gridColumns === 0 ? autoCols : gridColumns;
+
+  const categoryMap = useMemo(
+    () => new Map(categories.map((c) => [c.id, c])),
+    [categories]
+  );
+
+  const uncategorizedCount = useMemo(
+    () => books.filter((b) => b.categoryIds.length === 0).length,
+    [books]
+  );
 
   // Continue Reading strip: top 5 most recently opened books
   const continueReadingBooks = useMemo(() => {
@@ -100,8 +116,10 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   const filteredBooks = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = books.filter((book) => {
-      if (activeCategoryId !== 'all' && !book.categoryIds.includes(activeCategoryId)) {
-        return false;
+      if (activeTab === 'uncategorized') {
+        if (book.categoryIds.length > 0) return false;
+      } else if (activeTab !== 'all') {
+        if (!book.categoryIds.includes(activeTab)) return false;
       }
       if (statusFilter !== 'all' && getReadingStatus(book) !== statusFilter) {
         return false;
@@ -126,7 +144,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
           return (a.addedAt - b.addedAt) * dir;
       }
     });
-  }, [books, activeCategoryId, statusFilter, searchQuery, sortField, sortDirection]);
+  }, [books, activeTab, statusFilter, searchQuery, sortField, sortDirection]);
 
   // Chunk filtered books into rows for realistic shelf planks
   const bookRows = useMemo(() => {
@@ -149,7 +167,6 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   const exitSelectionMode = () => {
     setSelectionMode(false);
     setSelectedIds(new Set());
-    setShowBatchCatPicker(false);
   };
 
   const selectAllVisible = () => {
@@ -160,10 +177,14 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
     }
   };
 
-  const handleBatchAssign = async (catId: string) => {
+  const handleBatchAssign = async (catId: string | null) => {
     if (selectedIds.size === 0) return;
-    await onBatchAssignCategory(Array.from(selectedIds), catId);
-    exitSelectionMode();
+    await onBatchMoveToCategory(Array.from(selectedIds), catId);
+    // Keep selection mode active in Uncategorized if more books remain, or clear selection cleanly
+    setSelectedIds(new Set());
+    if (activeTab !== 'uncategorized') {
+      setSelectionMode(false);
+    }
   };
 
   const handleBatchDeleteConfirm = async () => {
@@ -174,7 +195,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   };
 
   return (
-    <div className="mx-auto w-full max-w-7xl px-3 sm:px-5 pb-28 pt-3">
+    <div className="mx-auto w-full max-w-7xl px-3 sm:px-5 pb-32 pt-3">
       {/* Batch Import Progress Banner */}
       {importProgress.active && (
         <div
@@ -207,7 +228,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
 
       {/* Continue Reading Section */}
       {continueReadingBooks.length > 0 && !selectionMode && (
-        <section className="mb-6">
+        <section className="mb-5">
           <div className="mb-2.5 flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-sm font-bold tracking-wide">
               <span className="h-4 w-1 rounded-full bg-amber-500" />
@@ -224,7 +245,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                   key={book.id}
                   type="button"
                   onClick={() => onOpenBook(book)}
-                  className={`gallery-surface flex w-60 shrink-0 items-center gap-3 rounded-2xl border p-2.5 text-left transition hover:border-amber-500/50 active:scale-[0.98]`}
+                  className="gallery-surface flex w-60 shrink-0 items-center gap-3 rounded-2xl border p-2.5 text-left transition hover:border-amber-500/50 active:scale-[0.98]"
                 >
                   <div className="h-18 w-12 shrink-0 overflow-hidden rounded-md bg-zinc-800 shadow-md">
                     {book.coverThumb ? (
@@ -258,47 +279,83 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
         </section>
       )}
 
-      {/* Category Tabs */}
+      {/* Color-coded Category Pills: Fixed order [全部書籍] -> [未歸類 (red badge)] -> [Custom Categories] */}
       <div className="mb-3 flex items-center gap-2">
-        <div className="no-scrollbar flex flex-1 items-center gap-1.5 overflow-x-auto py-0.5">
+        <div className="no-scrollbar flex flex-1 items-center gap-2 overflow-x-auto py-1">
+          {/* 1. 全部書籍 */}
           <button
             type="button"
-            onClick={() => setActiveCategoryId('all')}
-            className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
-              activeCategoryId === 'all'
-                ? 'bg-amber-500 text-zinc-950 shadow-sm'
+            onClick={() => setActiveTab('all')}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+              activeTab === 'all'
+                ? 'bg-amber-500 text-zinc-950 shadow-sm shadow-amber-500/30'
                 : isDark
-                  ? 'bg-zinc-900/90 text-zinc-300 ring-1 ring-white/10 hover:bg-zinc-800'
-                  : 'bg-white/80 text-stone-700 ring-1 ring-stone-300 hover:bg-white'
+                  ? 'bg-zinc-900/90 text-zinc-200 ring-1 ring-white/12 hover:bg-zinc-800'
+                  : 'bg-white/90 text-stone-800 ring-1 ring-stone-300 hover:bg-white'
             }`}
           >
-            全部書籍 ({books.length})
+            <Layers className="h-3.5 w-3.5" />
+            全部書籍
+            <span className="opacity-75">({books.length})</span>
           </button>
+
+          {/* 2. 未歸類 (with vivid red badge when > 0) */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('uncategorized')}
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+              activeTab === 'uncategorized'
+                ? 'bg-rose-500 text-white shadow-sm shadow-rose-500/35'
+                : isDark
+                  ? 'bg-zinc-900/90 text-zinc-200 ring-1 ring-rose-500/35 hover:bg-rose-500/15'
+                  : 'bg-white/90 text-stone-800 ring-1 ring-rose-400/50 hover:bg-rose-50'
+            }`}
+          >
+            <Inbox className="h-3.5 w-3.5" />
+            未歸類
+            {uncategorizedCount > 0 && (
+              <span
+                className={`ml-0.5 inline-flex min-w-[18px] items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-extrabold leading-none ${
+                  activeTab === 'uncategorized'
+                    ? 'bg-white text-rose-600'
+                    : 'bg-rose-500 text-white shadow-xs'
+                }`}
+              >
+                {uncategorizedCount}
+              </span>
+            )}
+          </button>
+
+          {/* 3. Custom Color-coded Categories */}
           {categories.map((cat) => {
             const count = books.filter((b) => b.categoryIds.includes(cat.id)).length;
-            const active = activeCategoryId === cat.id;
+            const active = activeTab === cat.id;
+            const theme = getCategoryColorTheme(cat.color);
             return (
               <button
                 key={cat.id}
                 type="button"
-                onClick={() => setActiveCategoryId(cat.id)}
-                className={`shrink-0 rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
+                onClick={() => setActiveTab(cat.id)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
                   active
-                    ? 'bg-amber-500 text-zinc-950 shadow-sm'
+                    ? theme.pillActive
                     : isDark
-                      ? 'bg-zinc-900/90 text-zinc-300 ring-1 ring-white/10 hover:bg-zinc-800'
-                      : 'bg-white/80 text-stone-700 ring-1 ring-stone-300 hover:bg-white'
+                      ? theme.pillInactiveDark
+                      : theme.pillInactiveLight
                 }`}
               >
-                {cat.name} ({count})
+                <CategoryIcon icon={cat.icon} className="h-3.5 w-3.5" />
+                {cat.name}
+                <span className="opacity-80">({count})</span>
               </button>
             );
           })}
         </div>
+
         <button
           type="button"
           onClick={onOpenCategoryManager}
-          className={`shrink-0 inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition ${
+          className={`shrink-0 inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
             isDark
               ? 'bg-zinc-900 text-amber-400 ring-1 ring-amber-500/30 hover:bg-amber-500/15'
               : 'bg-amber-100/90 text-amber-900 ring-1 ring-amber-600/25 hover:bg-amber-200/80'
@@ -308,6 +365,32 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
           <span className="hidden sm:inline">管理分類</span>
         </button>
       </div>
+
+      {/* Uncategorized Fast-Organize Prompt Banner */}
+      {activeTab === 'uncategorized' && uncategorizedCount > 0 && !selectionMode && (
+        <div
+          className={`mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-3 ${
+            isDark
+              ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
+              : 'border-rose-300 bg-rose-50 text-rose-900'
+          }`}
+        >
+          <div className="flex items-center gap-2 text-xs font-semibold">
+            <Sparkles className="h-4 w-4 text-rose-500" />
+            <span>
+              尚有 <strong>{uncategorizedCount}</strong> 本漫畫待整理，開啟多選模式即可一鍵批次移入彩色分類！
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectionMode(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-rose-500 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-rose-400"
+          >
+            <CheckSquare className="h-3.5 w-3.5" />
+            快速整理（多選模式）
+          </button>
+        </div>
+      )}
 
       {/* Search, Filter, Sort & Density Bar */}
       <div className="gallery-surface mb-5 flex flex-col gap-2.5 rounded-2xl border p-3 sm:flex-row sm:items-center sm:justify-between">
@@ -338,7 +421,6 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
 
         {/* Status Filter + Sort + Density + Multi-select */}
         <div className="flex flex-wrap items-center gap-2">
-          {/* Status */}
           <select
             aria-label="閱讀狀態篩選"
             value={statusFilter}
@@ -355,7 +437,6 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
             <option value="completed">已完結</option>
           </select>
 
-          {/* Sort field */}
           <div className="flex items-center">
             <select
               aria-label="排序方式"
@@ -374,9 +455,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
             </select>
             <button
               type="button"
-              onClick={() =>
-                onChangeSort(sortField, sortDirection === 'asc' ? 'desc' : 'asc')
-              }
+              onClick={() => onChangeSort(sortField, sortDirection === 'asc' ? 'desc' : 'asc')}
               title={sortDirection === 'asc' ? '目前升冪，點擊切換降冪' : '目前降冪，點擊切換升冪'}
               className={`rounded-r-xl border px-2 py-2 transition ${
                 isDark
@@ -392,7 +471,6 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
             </button>
           </div>
 
-          {/* Grid Density */}
           <div className="flex items-center gap-1">
             <Grid2x2 className="h-3.5 w-3.5 opacity-60" />
             <select
@@ -414,7 +492,6 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
             </select>
           </div>
 
-          {/* Multi-select batch categorize */}
           <button
             type="button"
             onClick={() => (selectionMode ? exitSelectionMode() : setSelectionMode(true))}
@@ -427,7 +504,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
             }`}
           >
             <CheckSquare className="h-3.5 w-3.5" />
-            {selectionMode ? '結束多選' : '批次歸類'}
+            {selectionMode ? '結束多選' : '快速整理'}
           </button>
         </div>
       </div>
@@ -439,12 +516,18 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
             <BookOpen className="h-8 w-8" />
           </div>
           <h3 className="mt-4 text-base font-bold">
-            {books.length === 0 ? '書閣尚未收藏任何漫畫' : '找不到符合條件的漫畫'}
+            {books.length === 0
+              ? '書閣尚未收藏任何漫畫'
+              : activeTab === 'uncategorized'
+                ? '太棒了！所有漫畫都已歸類完成'
+                : '找不到符合條件的漫畫'}
           </h3>
           <p className="mt-1.5 max-w-sm text-xs opacity-65">
             {books.length === 0
-              ? '支援一次批次選取 50+ 個本機 PDF 漫畫檔案，自動壓縮封面縮圖並完全離線儲存。'
-              : '請嘗試清除搜尋關鍵字或切換其他分類分頁。'}
+              ? '支援一次批次選取 50+ 個本機 PDF 漫畫檔案，匯入即歸類並完全離線儲存。'
+              : activeTab === 'uncategorized'
+                ? '之後新匯入但未指定分類的漫畫會自動顯示在這裡，方便您集中整理。'
+                : '請嘗試清除搜尋關鍵字或切換其他分類分頁。'}
           </p>
           {books.length === 0 && (
             <button
@@ -470,112 +553,119 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                   <BookCard
                     key={book.id}
                     book={book}
+                    bookCategories={book.categoryIds
+                      .map((id) => categoryMap.get(id))
+                      .filter((c): c is MangaCategory => Boolean(c))}
                     isDark={isDark}
                     selectionMode={selectionMode}
                     isSelected={selectedIds.has(book.id)}
                     onOpen={onOpenBook}
                     onToggleSelect={toggleSelect}
                     onOpenMenu={onOpenBookMenu}
+                    onOpenQuickCategorize={onOpenQuickCategorize}
                   />
                 ))}
               </div>
-              {/* Bookshelf Plank */}
               <div className="shelf-plank mt-3 h-3.5 w-full rounded-md" />
             </div>
           ))}
         </div>
       )}
 
-      {/* Floating Multi-Select Batch Action Bar */}
+      {/* Floating Multi-Select Fast-Categorize Bar with Direct Color-Coded Category Pills */}
       {selectionMode && (
-        <div className="fixed inset-x-3 bottom-4 z-40 mx-auto max-w-2xl pb-safe">
-          {showBatchCatPicker && (
-            <div
-              className={`mb-2 rounded-2xl border p-3 shadow-2xl backdrop-blur-xl ${
-                isDark
-                  ? 'border-white/15 bg-zinc-900/95 text-zinc-100'
-                  : 'border-stone-300 bg-white/95 text-stone-900'
-              }`}
-            >
-              <div className="mb-2 flex items-center justify-between text-xs font-bold">
-                <span>將已選的 {selectedIds.size} 本漫畫歸入分類：</span>
+        <div className="fixed inset-x-3 bottom-3 z-40 mx-auto max-w-3xl pb-safe">
+          <div
+            className={`rounded-2xl border p-3 shadow-2xl backdrop-blur-xl ${
+              isDark
+                ? 'border-amber-500/35 bg-zinc-950/95 text-zinc-100'
+                : 'border-amber-600/35 bg-[#fbf7f0]/95 text-stone-900'
+            }`}
+          >
+            {/* Top row: selection count, select all, delete, exit */}
+            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-current/10">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowBatchCatPicker(false)}
-                  className="opacity-65 hover:opacity-100"
+                  onClick={selectAllVisible}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold hover:bg-white/10"
                 >
-                  <X className="h-4 w-4" />
+                  {selectedIds.size === filteredBooks.length && filteredBooks.length > 0 ? (
+                    <CheckSquare className="h-4 w-4 text-amber-500" />
+                  ) : (
+                    <Square className="h-4 w-4 opacity-60" />
+                  )}
+                  全選
+                </button>
+                <span className="text-xs font-bold text-amber-500">
+                  已勾選 {selectedIds.size} 本
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={selectedIds.size === 0}
+                  onClick={() => void handleBatchDeleteConfirm()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-rose-500/15 px-2.5 py-1 text-xs font-semibold text-rose-400 disabled:opacity-40"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  刪除
+                </button>
+                <button
+                  type="button"
+                  onClick={exitSelectionMode}
+                  className="rounded-lg bg-white/10 px-2.5 py-1 text-xs font-semibold hover:bg-white/20"
+                >
+                  完成
                 </button>
               </div>
-              {categories.length === 0 ? (
-                <div className="flex items-center justify-between py-2 text-xs">
-                  <span className="opacity-65">尚未建立任何分類</span>
+            </div>
+
+            {/* Bottom row: Direct one-tap color-coded category pills */}
+            <div className="mt-2.5 flex items-center gap-2">
+              <span className="shrink-0 text-[11px] font-semibold opacity-65">移至：</span>
+              <div className="no-scrollbar flex flex-1 items-center gap-1.5 overflow-x-auto py-0.5">
+                {categories.length === 0 ? (
                   <button
                     type="button"
                     onClick={onOpenCategoryManager}
-                    className="rounded-lg bg-amber-500 px-3 py-1 font-semibold text-zinc-950"
+                    className="inline-flex items-center gap-1 rounded-full bg-amber-500 px-3 py-1.5 text-xs font-bold text-zinc-950"
                   >
-                    立即建立分類
+                    <FolderPlus className="h-3.5 w-3.5" />
+                    尚未建立分類，點擊新增
                   </button>
-                </div>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  {categories.map((cat) => (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      onClick={() => void handleBatchAssign(cat.id)}
-                      className="rounded-full bg-amber-500/20 px-3.5 py-1.5 text-xs font-semibold text-amber-500 ring-1 ring-amber-500/40 hover:bg-amber-500 hover:text-zinc-950"
-                    >
-                      {cat.name}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          <div
-            className={`flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 shadow-2xl backdrop-blur-xl ${
-              isDark
-                ? 'border-amber-500/30 bg-zinc-950/95 text-zinc-100'
-                : 'border-amber-600/30 bg-[#fbf7f0]/95 text-stone-900'
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={selectAllVisible}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium hover:bg-white/10"
-              >
-                {selectedIds.size === filteredBooks.length && filteredBooks.length > 0 ? (
-                  <CheckSquare className="h-4 w-4 text-amber-500" />
                 ) : (
-                  <Square className="h-4 w-4 opacity-60" />
+                  <>
+                    {categories.map((cat) => {
+                      const theme = getCategoryColorTheme(cat.color);
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          disabled={selectedIds.size === 0}
+                          onClick={() => void handleBatchAssign(cat.id)}
+                          className={`inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold transition active:scale-95 disabled:opacity-35 ${theme.pillActive}`}
+                        >
+                          <CategoryIcon icon={cat.icon} className="h-3.5 w-3.5" />
+                          {cat.name}
+                        </button>
+                      );
+                    })}
+                    {activeTab !== 'uncategorized' && (
+                      <button
+                        type="button"
+                        disabled={selectedIds.size === 0}
+                        onClick={() => void handleBatchAssign(null)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-zinc-700 px-3 py-1.5 text-xs font-semibold text-zinc-200 disabled:opacity-35"
+                      >
+                        <Inbox className="h-3.5 w-3.5" />
+                        移回未歸類
+                      </button>
+                    )}
+                  </>
                 )}
-                全選
-              </button>
-              <span className="text-xs font-bold text-amber-500">已選 {selectedIds.size} 本</span>
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={selectedIds.size === 0}
-                onClick={() => setShowBatchCatPicker((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-2 text-xs font-semibold text-zinc-950 disabled:opacity-40"
-              >
-                <FolderTree className="h-3.5 w-3.5" />
-                歸入分類
-              </button>
-              <button
-                type="button"
-                disabled={selectedIds.size === 0}
-                onClick={() => void handleBatchDeleteConfirm()}
-                className="inline-flex items-center gap-1 rounded-xl bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-400 disabled:opacity-40"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              </div>
             </div>
           </div>
         </div>

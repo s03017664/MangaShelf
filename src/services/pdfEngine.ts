@@ -94,12 +94,16 @@ export async function renderPageToCanvas(
   pageNumber: number,
   canvas: HTMLCanvasElement,
   targetCssWidth: number,
-  maxDpr = 2
+  maxDpr = 2,
+  maxCssHeight?: number
 ): Promise<{ task: RenderTask; width: number; height: number }> {
   const page = await pdfDoc.getPage(pageNumber);
   const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   const unscaled = page.getViewport({ scale: 1 });
-  const cssScale = Math.max(0.2, targetCssWidth / unscaled.width);
+  const widthScale = targetCssWidth / unscaled.width;
+  const heightScale = maxCssHeight ? maxCssHeight / unscaled.height : widthScale;
+  // Strictly preserve original aspect ratio (contain)
+  const cssScale = Math.max(0.2, Math.min(widthScale, heightScale));
   const cssWidth = Math.floor(unscaled.width * cssScale);
   const cssHeight = Math.floor(unscaled.height * cssScale);
   const renderViewport = page.getViewport({ scale: cssScale * dpr });

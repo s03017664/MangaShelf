@@ -497,7 +497,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <h3 className="text-sm font-bold">書架資料 JSON 備份與還原</h3>
             </div>
             <p className="mt-1.5 text-xs opacity-65">
-              完整備份自訂分類、對應 PDF 檔名、自訂書名、自訂封面頁碼與閱讀進度。重裝或換機後匯入 JSON，再重新匯入 PDF 即可自動對齊所有設定。
+              完整備份自訂分類（含顏色與圖示）、對應 PDF 檔名、自訂書名、自訂封面頁碼與閱讀進度。重裝或換機後匯入 JSON，再重新匯入 PDF 即可自動對齊所有設定。
             </p>
             <div className="mt-3 flex flex-wrap gap-2.5">
               <button

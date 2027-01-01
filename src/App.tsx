@@ -18,6 +18,8 @@ import {
 import { extractPdfMetaAndCover } from './services/pdfEngine';
 import type {
   AppSettings,
+  CategoryColorId,
+  CategoryIconId,
   ImportProgress,
   MangaBook,
   MangaCategory,
@@ -29,9 +31,11 @@ import { BookshelfView } from './components/BookshelfView';
 import { BookDetailModal } from './components/BookDetailModal';
 import { CategoryManagerModal } from './components/CategoryManagerModal';
 import { CoverPickerModal } from './components/CoverPickerModal';
+import { ImportModal } from './components/ImportModal';
 import { LockScreen } from './components/LockScreen';
 import { MangaReader } from './components/MangaReader';
 import { PrivacyShield } from './components/PrivacyShield';
+import { QuickCategorizeSheet } from './components/QuickCategorizeSheet';
 import { SettingsModal } from './components/SettingsModal';
 
 export function App() {
@@ -42,14 +46,20 @@ export function App() {
 
   // Security states
   const [locked, setLocked] = useState(false);
+  const [resumeSignal, setResumeSignal] = useState(0);
   const [privacyShieldVisible, setPrivacyShieldVisible] = useState(false);
 
   // Active modals / reader
   const [readingBook, setReadingBook] = useState<MangaBook | null>(null);
   const [menuBook, setMenuBook] = useState<MangaBook | null>(null);
+  const [quickCategorizeBook, setQuickCategorizeBook] = useState<MangaBook | null>(null);
   const [coverPickerBook, setCoverPickerBook] = useState<MangaBook | null>(null);
+  const [showImportModal, setShowImportModal] = useState(false);
   const [showCategoriesModal, setShowCategoriesModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+
+  // Pending target category for "匯入即歸類"
+  const pendingImportCategoryRef = useRef<string | null>(null);
 
   const [importProgress, setImportProgress] = useState<ImportProgress>({
     active: false,
@@ -93,7 +103,7 @@ export function App() {
     }
   }, [settings.theme]);
 
-  // Multi-tasking Anti-Peeping Privacy Shield & Background Re-Lock
+  // Multi-tasking Anti-Peeping Privacy Shield & Auto-Biometric Prompt on Foreground Resume
   useEffect(() => {
     const shieldEnabled = settings.appLock.privacyShieldEnabled;
     const lockEnabled = settings.appLock.enabled;
@@ -104,6 +114,9 @@ export function App() {
         if (lockEnabled) setLocked(true);
       } else {
         setPrivacyShieldVisible(false);
+        if (lockEnabled) {
+          setResumeSignal((n) => n + 1);
+        }
       }
     };
 
@@ -127,6 +140,9 @@ export function App() {
           if (lockEnabled) setLocked(true);
         } else {
           setPrivacyShieldVisible(false);
+          if (lockEnabled) {
+            setResumeSignal((n) => n + 1);
+          }
         }
       }).then((handle) => {
         capListener = handle;
@@ -146,13 +162,21 @@ export function App() {
     await saveSettings(next);
   }, []);
 
-  // Batch import 50+ PDFs sequentially to keep iPad/mobile RAM low
+  const handlePickFilesForCategory = (categoryId: string | null) => {
+    pendingImportCategoryRef.current = categoryId;
+    fileInputRef.current?.click();
+  };
+
+  // Batch import 50+ PDFs sequentially with automatic target category assignment
   const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []).filter(
       (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
     );
     e.target.value = '';
     if (files.length === 0) return;
+
+    const targetCategoryId = pendingImportCategoryRef.current;
+    pendingImportCategoryRef.current = null;
 
     setImportProgress({
       active: true,
@@ -182,12 +206,21 @@ export function App() {
         const { pageCount, coverThumb } = await extractPdfMetaAndCover(file, targetCoverPage);
 
         const bookId = existing?.id || generateId();
+        const mergedCats = existing
+          ? targetCategoryId && !existing.categoryIds.includes(targetCategoryId)
+            ? [...existing.categoryIds, targetCategoryId]
+            : existing.categoryIds
+          : targetCategoryId
+            ? [targetCategoryId]
+            : [];
+
         const bookRecord: MangaBook = existing
           ? {
               ...existing,
               fileSize: file.size,
               pageCount,
               coverThumb,
+              categoryIds: mergedCats,
               currentPage: Math.min(Math.max(1, existing.currentPage || 1), pageCount),
               missingFile: false,
             }
@@ -198,7 +231,7 @@ export function App() {
               fileSize: file.size,
               pageCount,
               currentPage: 1,
-              categoryIds: [],
+              categoryIds: mergedCats,
               coverPage: 1,
               coverThumb,
               addedAt: Date.now() + i,
@@ -230,7 +263,9 @@ export function App() {
 
   const handleOpenBook = (book: MangaBook) => {
     if (book.missingFile) {
-      window.alert(`「${book.title}」為 JSON 還原記錄，請點擊「匯入 PDF」重新選取檔名為「${book.fileName}」的檔案即可自動配對並恢復進度。`);
+      window.alert(
+        `「${book.title}」為 JSON 還原記錄，請點擊「匯入 PDF」重新選取檔名為「${book.fileName}」的檔案即可自動配對並恢復進度。`
+      );
       return;
     }
     setReadingBook(book);
@@ -258,14 +293,22 @@ export function App() {
     setBooks((prev) => prev.filter((b) => b.id !== bookId));
   };
 
-  const handleBatchAssignCategory = async (bookIds: string[], categoryId: string) => {
+  const handleQuickApplyCategory = async (book: MangaBook, categoryId: string | null) => {
+    const updated: MangaBook = {
+      ...book,
+      categoryIds: categoryId ? [categoryId] : [],
+    };
+    await handleSaveBook(updated);
+  };
+
+  const handleBatchMoveToCategory = async (bookIds: string[], categoryId: string | null) => {
     const idSet = new Set(bookIds);
     const updatedBooks = books.map((b) => {
       if (!idSet.has(b.id)) return b;
-      const nextCats = b.categoryIds.includes(categoryId)
-        ? b.categoryIds
-        : [...b.categoryIds, categoryId];
-      const nextBook = { ...b, categoryIds: nextCats };
+      const nextBook: MangaBook = {
+        ...b,
+        categoryIds: categoryId ? [categoryId] : [],
+      };
       void putBook(nextBook);
       return nextBook;
     });
@@ -280,21 +323,33 @@ export function App() {
     setBooks((prev) => prev.filter((b) => !idSet.has(b.id)));
   };
 
-  const handleAddCategory = async (name: string) => {
+  const handleAddCategory = async (
+    name: string,
+    color: CategoryColorId,
+    icon: CategoryIconId
+  ): Promise<MangaCategory> => {
     const newCat: MangaCategory = {
       id: generateId(),
       name,
+      color,
+      icon,
       order: categories.length,
       createdAt: Date.now(),
     };
     await putCategory(newCat);
     setCategories((prev) => [...prev, newCat]);
+    return newCat;
   };
 
-  const handleRenameCategory = async (id: string, name: string) => {
+  const handleUpdateCategory = async (
+    id: string,
+    name: string,
+    color: CategoryColorId,
+    icon: CategoryIconId
+  ) => {
     const target = categories.find((c) => c.id === id);
     if (!target) return;
-    const updated = { ...target, name };
+    const updated: MangaCategory = { ...target, name, color, icon };
     await putCategory(updated);
     setCategories((prev) => prev.map((c) => (c.id === id ? updated : c)));
   };
@@ -369,7 +424,7 @@ export function App() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={() => setShowImportModal(true)}
               disabled={importProgress.active}
               className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 sm:px-4 py-2 text-xs sm:text-sm font-bold text-zinc-950 shadow-md shadow-amber-500/20 transition hover:bg-amber-400 active:scale-95 disabled:opacity-50"
             >
@@ -426,15 +481,42 @@ export function App() {
         onChangeSort={(field: SortField, direction: SortDirection) =>
           void handleUpdateSettings({ ...settings, sortField: field, sortDirection: direction })
         }
-        onTriggerImport={() => fileInputRef.current?.click()}
+        onTriggerImport={() => setShowImportModal(true)}
         onOpenBook={handleOpenBook}
         onOpenBookMenu={(book) => setMenuBook(book)}
+        onOpenQuickCategorize={(book) => setQuickCategorizeBook(book)}
         onOpenCategoryManager={() => setShowCategoriesModal(true)}
-        onBatchAssignCategory={handleBatchAssignCategory}
+        onBatchMoveToCategory={handleBatchMoveToCategory}
         onBatchDelete={handleBatchDelete}
       />
 
-      {/* Modals */}
+      {/* Import-and-Categorize Modal */}
+      {showImportModal && (
+        <ImportModal
+          categories={categories}
+          isDark={isDark}
+          onClose={() => setShowImportModal(false)}
+          onPickFilesForCategory={handlePickFilesForCategory}
+          onQuickCreateCategory={handleAddCategory}
+        />
+      )}
+
+      {/* One-Tap Quick Categorize Bottom Sheet */}
+      {quickCategorizeBook && (
+        <QuickCategorizeSheet
+          book={books.find((b) => b.id === quickCategorizeBook.id) ?? quickCategorizeBook}
+          categories={categories}
+          isDark={isDark}
+          onClose={() => setQuickCategorizeBook(null)}
+          onApplyCategory={handleQuickApplyCategory}
+          onCreateAndApply={async (book, name, color, icon) => {
+            const created = await handleAddCategory(name, color, icon);
+            await handleQuickApplyCategory(book, created.id);
+          }}
+        />
+      )}
+
+      {/* Book Detail Modal */}
       {menuBook && (
         <BookDetailModal
           book={menuBook}
@@ -447,6 +529,7 @@ export function App() {
         />
       )}
 
+      {/* Cover Picker Modal */}
       {coverPickerBook && (
         <CoverPickerModal
           book={coverPickerBook}
@@ -462,17 +545,21 @@ export function App() {
         />
       )}
 
+      {/* Category Manager Modal */}
       {showCategoriesModal && (
         <CategoryManagerModal
           categories={categories}
           isDark={isDark}
           onClose={() => setShowCategoriesModal(false)}
-          onAdd={handleAddCategory}
-          onRename={handleRenameCategory}
+          onAdd={async (name, color, icon) => {
+            await handleAddCategory(name, color, icon);
+          }}
+          onUpdate={handleUpdateCategory}
           onDelete={handleDeleteCategory}
         />
       )}
 
+      {/* Settings Modal */}
       {showSettingsModal && (
         <SettingsModal
           settings={settings}
@@ -499,9 +586,13 @@ export function App() {
         />
       )}
 
-      {/* App Lock Screen */}
+      {/* Fingerprint-First App Lock Screen */}
       {locked && settings.appLock.enabled && (
-        <LockScreen config={settings.appLock} onUnlock={() => setLocked(false)} />
+        <LockScreen
+          config={settings.appLock}
+          resumeSignal={resumeSignal}
+          onUnlock={() => setLocked(false)}
+        />
       )}
 
       {/* Anti-Peeping Privacy Shield */}

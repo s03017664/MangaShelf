@@ -8,6 +8,28 @@ export type SortDirection = 'asc' | 'desc';
 export type ReaderMode = 'rtl' | 'ltr' | 'vertical';
 export type DoublePageMode = 'auto' | 'on' | 'off';
 
+export type CategoryColorId =
+  | 'rose'
+  | 'amber'
+  | 'emerald'
+  | 'sky'
+  | 'violet'
+  | 'teal'
+  | 'pink'
+  | 'indigo';
+
+export type CategoryIconId =
+  | 'heart'
+  | 'compass'
+  | 'crown'
+  | 'flame'
+  | 'sparkles'
+  | 'star'
+  | 'ghost'
+  | 'rocket'
+  | 'coffee'
+  | 'tag';
+
 export interface MangaBook {
   id: string;
   fileName: string;
@@ -27,6 +49,8 @@ export interface MangaBook {
 export interface MangaCategory {
   id: string;
   name: string;
+  color: CategoryColorId;
+  icon: CategoryIconId;
   order: number;
   createdAt: number;
 }

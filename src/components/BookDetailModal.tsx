@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { BookImage, Check, RotateCcw, Trash2, X } from 'lucide-react';
 import type { MangaBook, MangaCategory } from '../types';
+import { getCategoryColorTheme } from '../constants/categories';
 import { formatBytes, formatRelativeTime } from '../utils/format';
+import { CategoryIcon } from './CategoryIcon';
 
 interface BookDetailModalProps {
   book: MangaBook;
@@ -132,21 +134,23 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
             <div className="mt-2 flex flex-wrap gap-2">
               {categories.map((cat) => {
                 const active = selectedCats.includes(cat.id);
+                const theme = getCategoryColorTheme(cat.color);
                 return (
                   <button
                     key={cat.id}
                     type="button"
                     onClick={() => toggleCategory(cat.id)}
-                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-medium transition ${
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold transition ${
                       active
-                        ? 'bg-amber-500 text-zinc-950'
+                        ? theme.pillActive
                         : isDark
-                          ? 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
-                          : 'bg-stone-200 text-stone-700 hover:bg-stone-300'
+                          ? theme.pillInactiveDark
+                          : theme.pillInactiveLight
                     }`}
                   >
-                    {active && <Check className="h-3 w-3 stroke-[3]" />}
+                    <CategoryIcon icon={cat.icon} className="h-3.5 w-3.5" />
                     {cat.name}
+                    {active && <Check className="h-3 w-3 stroke-[3]" />}
                   </button>
                 );
               })}

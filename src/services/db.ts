@@ -111,7 +111,13 @@ export async function deleteBook(id: string): Promise<void> {
 export async function getAllCategories(): Promise<MangaCategory[]> {
   const db = await getDB();
   const cats = await db.getAll('categories');
-  return cats.sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
+  return cats
+    .map((c) => ({
+      ...c,
+      color: c.color ?? 'amber',
+      icon: c.icon ?? 'tag',
+    }))
+    .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
 }
 
 export async function putCategory(category: MangaCategory): Promise<void> {
