@@ -30,6 +30,41 @@ export type CategoryIconId =
   | 'coffee'
   | 'tag';
 
+export type FolderAccentColor =
+  | 'champagne'
+  | 'rosewood'
+  | 'sage'
+  | 'slate'
+  | 'plum'
+  | 'terracotta'
+  | 'bronze'
+  | 'indigo';
+
+export type FolderIconId =
+  | 'book-open'
+  | 'sparkles'
+  | 'image'
+  | 'library'
+  | 'folder'
+  | 'layers'
+  | 'star'
+  | 'heart'
+  | 'archive'
+  | 'compass';
+
+export interface MangaFolder {
+  id: string;
+  name: string;
+  /** null means root level inside 藏書閣 */
+  parentId: string | null;
+  coverBookId?: string | null;
+  customCover?: string | null;
+  accentColor: FolderAccentColor;
+  icon: FolderIconId;
+  sortOrder: number;
+  createdAt: number;
+}
+
 export interface MangaBook {
   id: string;
   fileName: string;
@@ -39,8 +74,11 @@ export interface MangaBook {
   contentHash?: string;
   /** Relative path under Capacitor Directory.Data (e.g. `comics/<id>.pdf`) on Android native */
   nativeFilePath?: string;
+  /** Folder location (null/undefined = root / unfiled) */
+  folderId?: string | null;
   pageCount: number;
   currentPage: number;
+  /** Multi-dimensional tags (kept alongside folderId) */
   categoryIds: string[];
   coverPage: number;
   coverThumb: string; // Compressed WebP/JPEG data URL
@@ -94,6 +132,7 @@ export interface AppSettings {
   readerMode: ReaderMode;
   doublePageMode: DoublePageMode;
   brightness: number; // 0.5 to 1.2
+  defaultFoldersSeeded?: boolean;
   appLock: AppLockConfig;
 }
 
@@ -101,12 +140,14 @@ export interface MangaShelfBackup {
   schemaVersion: number;
   appVersion: string;
   exportedAt: string;
+  folders?: MangaFolder[];
   categories: MangaCategory[];
   books: Array<{
     fileName: string;
     title: string;
     fileSize: number;
     contentHash?: string;
+    folderId?: string | null;
     pageCount: number;
     currentPage: number;
     categoryIds: string[];

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { BookImage, Check, RotateCcw, Trash2, X } from 'lucide-react';
-import type { MangaBook, MangaCategory } from '../types';
+import { BookImage, Check, FolderInput, RotateCcw, Trash2, X } from 'lucide-react';
+import type { MangaBook, MangaCategory, MangaFolder } from '../types';
 import { getCategoryColorTheme } from '../constants/categories';
 import { formatBytes, formatRelativeTime } from '../utils/format';
 import { CategoryIcon } from './CategoryIcon';
@@ -8,20 +8,24 @@ import { CategoryIcon } from './CategoryIcon';
 interface BookDetailModalProps {
   book: MangaBook;
   categories: MangaCategory[];
+  currentFolder?: MangaFolder | null;
   isDark: boolean;
   onClose: () => void;
   onSave: (updated: MangaBook) => Promise<void>;
   onOpenCoverPicker: () => void;
+  onOpenMoveToFolder: () => void;
   onDelete: (bookId: string) => Promise<void>;
 }
 
 export const BookDetailModal: React.FC<BookDetailModalProps> = ({
   book,
   categories,
+  currentFolder,
   isDark,
   onClose,
   onSave,
   onOpenCoverPicker,
+  onOpenMoveToFolder,
   onDelete,
 }) => {
   const [title, setTitle] = useState(book.title);
@@ -94,19 +98,36 @@ export const BookDetailModal: React.FC<BookDetailModalProps> = ({
             <p className="opacity-75">
               進度：第 {book.currentPage} / {book.pageCount} 頁 ・ {formatRelativeTime(book.lastReadAt)}
             </p>
-            {!book.missingFile && (
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {!book.missingFile && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenCoverPicker();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#c9a96e]/18 px-2.5 py-1.5 text-[11px] font-semibold text-[#c9a96e] hover:bg-[#c9a96e]/28"
+                >
+                  <BookImage className="h-3.5 w-3.5" />
+                  更換封面（P.{book.coverPage}）
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
                   onClose();
-                  onOpenCoverPicker();
+                  onOpenMoveToFolder();
                 }}
-                className="mt-1 inline-flex items-center gap-1.5 rounded-lg bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-500 hover:bg-amber-500/25"
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${
+                  isDark
+                    ? 'bg-zinc-800 text-zinc-200 hover:bg-zinc-700'
+                    : 'bg-stone-200 text-stone-800 hover:bg-stone-300'
+                }`}
               >
-                <BookImage className="h-3.5 w-3.5" />
-                更換封面（目前第 {book.coverPage} 頁）
+                <FolderInput className="h-3.5 w-3.5" />
+                {currentFolder ? `位置：${currentFolder.name}` : '移至資料夾'}
               </button>
-            )}
+            </div>
           </div>
         </div>
 

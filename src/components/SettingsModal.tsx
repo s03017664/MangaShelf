@@ -202,7 +202,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     a.download = `MangaShelf-backup-${dateStr}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast(`已匯出 ${backup.books.length} 本書籍與 ${backup.categories.length} 個分類資料`);
+    showToast(
+      `已匯出 ${backup.books.length} 本書籍、${backup.folders?.length ?? 0} 個資料夾與 ${backup.categories.length} 個標籤`
+    );
   };
 
   const handleImportJsonFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -215,7 +217,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       await onLibraryChanged();
       await loadStats();
       showToast(
-        `還原成功：配對 ${result.matchedBooks} 本、待匯入 PDF ${result.restoredPlaceholders} 本、新增 ${result.importedCategories} 個分類`
+        `還原成功：配對 ${result.matchedBooks} 本、待匯入 PDF ${result.restoredPlaceholders} 本、新增 ${result.importedFolders} 個資料夾與 ${result.importedCategories} 個標籤`
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'JSON 備份檔解析失敗');
@@ -552,7 +554,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <h3 className="text-sm font-bold">書架資料 JSON 備份與還原</h3>
             </div>
             <p className="mt-1.5 text-xs opacity-65">
-              完整備份自訂分類（含顏色與圖示）、對應 PDF 檔名、自訂書名、自訂封面頁碼與閱讀進度。重裝或換機後匯入 JSON，再重新匯入 PDF 即可自動對齊所有設定。
+              完整備份多層級典藏資料夾樹狀結構、自訂標籤（含顏色與圖示）、對應 PDF 檔名、自訂書名、自訂封面頁碼與閱讀進度。重裝或換機後匯入 JSON，再重新匯入 PDF 即可自動對齊所有設定。
             </p>
             <div className="mt-3 flex flex-wrap gap-2.5">
               <button

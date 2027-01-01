@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import { BookMarked, HardDrive, Loader2, Moon, Settings, Sun, Upload } from 'lucide-react';
@@ -7,11 +7,17 @@ import {
   DEFAULT_SETTINGS,
   deleteBook,
   deleteCategory,
+  deleteFolderKeepBooks,
+  deleteFoldersSubtreeRecords,
+  ensureDefaultFoldersSeeded,
   getAllBooks,
   getAllCategories,
+  getAllFolders,
+  getDescendantFolderIds,
   getSettings,
   putBook,
   putCategory,
+  putFolder,
   saveSettings,
 } from './services/db';
 import {
@@ -28,9 +34,12 @@ import type {
   CategoryIconId,
   DuplicateCandidate,
   DuplicateResolution,
+  FolderAccentColor,
+  FolderIconId,
   ImportProgress,
   MangaBook,
   MangaCategory,
+  MangaFolder,
   MigrationProgress,
   SortDirection,
   SortField,
@@ -42,18 +51,24 @@ import { BookDetailModal } from './components/BookDetailModal';
 import { CategoryManagerModal } from './components/CategoryManagerModal';
 import { CoverPickerModal } from './components/CoverPickerModal';
 import { DuplicateWarningModal } from './components/DuplicateWarningModal';
+import { FolderEditorModal } from './components/FolderEditorModal';
 import { ImportModal } from './components/ImportModal';
 import { LockScreen } from './components/LockScreen';
 import { MangaReader } from './components/MangaReader';
+import { MoveToFolderSheet } from './components/MoveToFolderSheet';
 import { PrivacyShield } from './components/PrivacyShield';
 import { QuickCategorizeSheet } from './components/QuickCategorizeSheet';
 import { SettingsModal } from './components/SettingsModal';
 
 export function App() {
   const [books, setBooks] = useState<MangaBook[]>([]);
+  const [folders, setFolders] = useState<MangaFolder[]>([]);
   const [categories, setCategories] = useState<MangaCategory[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [ready, setReady] = useState(false);
+
+  // Active folder navigation (null = Root Collector's Home)
+  const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
 
   // Security states
   const [locked, setLocked] = useState(false);
@@ -65,17 +80,36 @@ export function App() {
   const [menuBook, setMenuBook] = useState<MangaBook | null>(null);
   const [quickCategorizeBook, setQuickCategorizeBook] = useState<MangaBook | null>(null);
   const [coverPickerBook, setCoverPickerBook] = useState<MangaBook | null>(null);
-  const [showImportModal, setShowImportModal] = useState(false);
+  const [importModalFolderId, setImportModalFolderId] = useState<string | null | undefined>(
+    undefined
+  );
   const [showCategoriesModal, setShowCategoriesModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
 
-  // Pending target category for "匯入即歸類"
-  const pendingImportCategoryRef = useRef<string | null>(null);
+  // Folder editor & Move-to-Folder states
+  const [folderEditorState, setFolderEditorState] = useState<
+    | { mode: 'create'; parentId: string | null }
+    | { mode: 'edit'; folder: MangaFolder }
+    | null
+  >(null);
+
+  const [moveSheetState, setMoveSheetState] = useState<{
+    bookIds: string[];
+    title: string;
+    currentFolderId: string | null;
+  } | null>(null);
+
+  // Pending target folder + tag for "匯入即定位"
+  const pendingImportTargetRef = useRef<{ folderId: string | null; categoryId: string | null }>({
+    folderId: null,
+    categoryId: null,
+  });
 
   // Pending duplicate resolution session
   const [pendingDuplicateSession, setPendingDuplicateSession] = useState<{
     newItems: Array<{ file: File; contentHash: string; restoreBook?: MangaBook }>;
     duplicates: DuplicateCandidate[];
+    targetFolderId: string | null;
     targetCategoryId: string | null;
   } | null>(null);
 
@@ -97,28 +131,35 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const refreshLibrary = useCallback(async () => {
-    const [allBooks, allCats] = await Promise.all([getAllBooks(), getAllCategories()]);
+    const [allBooks, allFolders, allCats] = await Promise.all([
+      getAllBooks(),
+      getAllFolders(),
+      getAllCategories(),
+    ]);
     setBooks(allBooks);
+    setFolders(allFolders);
     setCategories(allCats);
   }, []);
 
-  // Initial hydration
+  // Initial hydration + safe default folder seed + Android native storage migration
   useEffect(() => {
     void (async () => {
-      const [loadedSettings, allBooks, allCats] = await Promise.all([
+      await ensureDefaultFoldersSeeded();
+      const [loadedSettings, allBooks, allFolders, allCats] = await Promise.all([
         getSettings(),
         getAllBooks(),
+        getAllFolders(),
         getAllCategories(),
       ]);
       setSettings(loadedSettings);
       setBooks(allBooks);
+      setFolders(allFolders);
       setCategories(allCats);
       if (loadedSettings.appLock.enabled) {
         setLocked(true);
       }
       setReady(true);
 
-      // Android Native: seamlessly migrate any legacy IndexedDB PDFs into Directory.Data/comics/
       if (isNativeFileStorage()) {
         const result = await migrateIdbFilesToNative((prog) => {
           setMigrationProgress(prog);
@@ -134,7 +175,7 @@ export function App() {
   useEffect(() => {
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', settings.theme === 'dark-gallery' ? '#111114' : '#f5efe6');
+      meta.setAttribute('content', settings.theme === 'dark-gallery' ? '#0d0d10' : '#f6f1e9');
     }
   }, [settings.theme]);
 
@@ -197,8 +238,8 @@ export function App() {
     await saveSettings(next);
   }, []);
 
-  const handlePickFilesForCategory = (categoryId: string | null) => {
-    pendingImportCategoryRef.current = categoryId;
+  const handlePickFiles = (options: { folderId: string | null; categoryId: string | null }) => {
+    pendingImportTargetRef.current = options;
     fileInputRef.current?.click();
   };
 
@@ -210,6 +251,7 @@ export function App() {
       mode: 'new' | 'restore' | 'overwrite' | 'keepBoth';
       existingBook?: MangaBook;
     }>,
+    targetFolderId: string | null,
     targetCategoryId: string | null
   ) => {
     if (tasks.length === 0) return;
@@ -252,6 +294,7 @@ export function App() {
             fileSize: file.size,
             contentHash,
             nativeFilePath: nativeFilePath ?? existingBook.nativeFilePath,
+            folderId: existingBook.folderId ?? targetFolderId ?? null,
             pageCount,
             coverThumb,
             categoryIds: mergedCats,
@@ -276,6 +319,7 @@ export function App() {
             fileSize: file.size,
             contentHash,
             nativeFilePath,
+            folderId: targetFolderId,
             pageCount,
             currentPage: 1,
             categoryIds: targetCategoryId ? [targetCategoryId] : [],
@@ -314,8 +358,9 @@ export function App() {
     e.target.value = '';
     if (files.length === 0) return;
 
-    const targetCategoryId = pendingImportCategoryRef.current;
-    pendingImportCategoryRef.current = null;
+    const { folderId: targetFolderId, categoryId: targetCategoryId } =
+      pendingImportTargetRef.current;
+    pendingImportTargetRef.current = { folderId: null, categoryId: null };
 
     setImportProgress({
       active: true,
@@ -360,7 +405,6 @@ export function App() {
 
       const contentHash = await computeFileFingerprint(file);
 
-      // 1. JSON-restored placeholder matching by fileName -> seamlessly restore without duplicate warning
       const missingMatch = missingByFileName.get(file.name.toLowerCase());
       if (missingMatch) {
         newItems.push({ file, contentHash, restoreBook: missingMatch });
@@ -368,7 +412,6 @@ export function App() {
         continue;
       }
 
-      // 2. Lazily compute fingerprint for older books that share the exact same fileSize
       const legacyCandidates = bySizeNoHash.get(file.size);
       if (legacyCandidates && legacyCandidates.length > 0) {
         for (const legacy of legacyCandidates) {
@@ -383,7 +426,6 @@ export function App() {
         bySizeNoHash.delete(file.size);
       }
 
-      // 3. Check fingerprint match against existing library or earlier file in this batch
       const matchedExisting = byHash.get(contentHash) ?? seenBatchHashes.get(contentHash);
       if (matchedExisting) {
         duplicates.push({
@@ -401,6 +443,7 @@ export function App() {
           title: stripPdfExtension(file.name),
           fileSize: file.size,
           contentHash,
+          folderId: targetFolderId,
           pageCount: 0,
           currentPage: 1,
           categoryIds: [],
@@ -424,6 +467,7 @@ export function App() {
       setPendingDuplicateSession({
         newItems,
         duplicates,
+        targetFolderId,
         targetCategoryId,
       });
     } else {
@@ -434,6 +478,7 @@ export function App() {
           mode: item.restoreBook ? 'restore' : 'new',
           existingBook: item.restoreBook,
         })),
+        targetFolderId,
         targetCategoryId
       );
     }
@@ -476,7 +521,7 @@ export function App() {
       }
     }
 
-    await executeImportQueue(tasks, session.targetCategoryId);
+    await executeImportQueue(tasks, session.targetFolderId, session.targetCategoryId);
   };
 
   const handleOpenBook = (book: MangaBook) => {
@@ -535,6 +580,20 @@ export function App() {
     setBooks(updatedBooks);
   };
 
+  const handleMoveBooksToFolder = async (bookIds: string[], targetFolderId: string | null) => {
+    const idSet = new Set(bookIds);
+    const updatedBooks = books.map((b) => {
+      if (!idSet.has(b.id)) return b;
+      const nextBook: MangaBook = {
+        ...b,
+        folderId: targetFolderId,
+      };
+      void putBook(nextBook);
+      return nextBook;
+    });
+    setBooks(updatedBooks);
+  };
+
   const handleBatchDelete = async (bookIds: string[]) => {
     for (const id of bookIds) {
       const target = books.find((b) => b.id === id);
@@ -544,6 +603,71 @@ export function App() {
     const idSet = new Set(bookIds);
     setBooks((prev) => prev.filter((b) => !idSet.has(b.id)));
   };
+
+  /* ==================== FOLDER HANDLERS ==================== */
+
+  const handleCreateFolder = async (data: {
+    name: string;
+    parentId: string | null;
+    accentColor: FolderAccentColor;
+    icon: FolderIconId;
+  }): Promise<MangaFolder> => {
+    const newFolder: MangaFolder = {
+      id: generateId(),
+      name: data.name,
+      parentId: data.parentId,
+      coverBookId: null,
+      customCover: null,
+      accentColor: data.accentColor,
+      icon: data.icon,
+      sortOrder: folders.length,
+      createdAt: Date.now(),
+    };
+    await putFolder(newFolder);
+    setFolders((prev) => [...prev, newFolder]);
+    return newFolder;
+  };
+
+  const handleUpdateFolder = async (
+    folder: MangaFolder,
+    data: {
+      name: string;
+      accentColor: FolderAccentColor;
+      icon: FolderIconId;
+      coverBookId: string | null;
+      customCover: string | null;
+    }
+  ) => {
+    const updated: MangaFolder = { ...folder, ...data };
+    await putFolder(updated);
+    setFolders((prev) => prev.map((f) => (f.id === folder.id ? updated : f)));
+  };
+
+  const handleDeleteFolderKeepBooks = async (folderId: string) => {
+    const target = folders.find((f) => f.id === folderId);
+    await deleteFolderKeepBooks(folderId);
+    if (currentFolderId === folderId) {
+      setCurrentFolderId(target?.parentId ?? null);
+    }
+    await refreshLibrary();
+  };
+
+  const handleDeleteFolderAll = async (folderId: string) => {
+    const target = folders.find((f) => f.id === folderId);
+    const subtreeIds = getDescendantFolderIds(folders, folderId);
+    const booksToDelete = books.filter((b) => b.folderId && subtreeIds.has(b.folderId));
+    for (const b of booksToDelete) {
+      await deleteBookBinary(b.id, b.nativeFilePath);
+      await deleteBook(b.id);
+    }
+    await deleteFoldersSubtreeRecords(subtreeIds);
+    if (currentFolderId && subtreeIds.has(currentFolderId)) {
+      setCurrentFolderId(target?.parentId ?? null);
+    }
+    await refreshLibrary();
+  };
+
+  /* ==================== CATEGORY / TAG HANDLERS ==================== */
 
   const handleAddCategory = async (
     name: string,
@@ -581,11 +705,20 @@ export function App() {
     await refreshLibrary();
   };
 
+  const bookCountByFolder = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const f of folders) {
+      const ids = getDescendantFolderIds(folders, f.id);
+      map.set(f.id, books.filter((b) => b.folderId && ids.has(b.folderId)).length);
+    }
+    return map;
+  }, [folders, books]);
+
   const isDark = settings.theme === 'dark-gallery';
 
   if (!ready) {
     return (
-      <div className="flex h-full items-center justify-center bg-[#111114] text-amber-400">
+      <div className="flex h-full items-center justify-center bg-[#0d0d10] text-[#c9a96e]">
         <span className="text-sm font-medium tracking-wider">正在開啟 MangaShelf 漫畫書閣...</span>
       </div>
     );
@@ -611,14 +744,18 @@ export function App() {
       <header
         className={`sticky top-0 z-30 border-b backdrop-blur-xl pt-safe ${
           isDark
-            ? 'border-white/8 bg-[#111114]/85 text-zinc-100'
-            : 'border-amber-900/15 bg-[#f6efe4]/90 text-stone-900'
+            ? 'border-white/8 bg-[#0d0d10]/85 text-zinc-100'
+            : 'border-amber-900/12 bg-[#f6f1e9]/90 text-stone-900'
         }`}
       >
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 sm:px-5 py-3">
           {/* App Brand & Version */}
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 text-zinc-950 shadow-md shadow-amber-500/25">
+          <button
+            type="button"
+            onClick={() => setCurrentFolderId(null)}
+            className="flex items-center gap-2.5 min-w-0 text-left"
+          >
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#e2c792] to-[#a98445] text-zinc-950 shadow-md shadow-amber-900/25">
               <BookMarked className="h-5 w-5" />
             </div>
             <div className="min-w-0">
@@ -629,26 +766,26 @@ export function App() {
                 <span
                   className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${
                     isDark
-                      ? 'bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/30'
-                      : 'bg-amber-600/15 text-amber-900 ring-1 ring-amber-700/25'
+                      ? 'bg-[#c9a96e]/15 text-[#e2c792] ring-1 ring-[#c9a96e]/30'
+                      : 'bg-[#b58d4c]/15 text-[#7a5822] ring-1 ring-[#b58d4c]/30'
                   }`}
                 >
                   {APP_VERSION}
                 </span>
               </div>
               <p className="hidden sm:block text-[11px] opacity-60">
-                私人離線 PDF 漫畫美術館 ・ 共 {books.length} 本藏書
+                私人典藏書閣 ・ {folders.length} 個資料夾 ・ {books.length} 本藏書
               </p>
             </div>
-          </div>
+          </button>
 
           {/* Right Action Buttons */}
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowImportModal(true)}
+              onClick={() => setImportModalFolderId(currentFolderId)}
               disabled={importProgress.active}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 sm:px-4 py-2 text-xs sm:text-sm font-bold text-zinc-950 shadow-md shadow-amber-500/20 transition hover:bg-amber-400 active:scale-95 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#c9a96e] px-3 sm:px-4 py-2 text-xs sm:text-sm font-bold text-zinc-950 shadow-md transition hover:bg-[#d8bc84] active:scale-95 disabled:opacity-50"
             >
               <Upload className="h-4 w-4" />
               <span>匯入 PDF</span>
@@ -662,11 +799,11 @@ export function App() {
                   theme: isDark ? 'warm-wood' : 'dark-gallery',
                 })
               }
-              title={isDark ? '切換至溫潤木紋書架' : '切換至深色美術館書架'}
+              title={isDark ? '切換至溫潤胡桃木書架' : '切換至曜石美術館書架'}
               className={`flex h-9 w-9 items-center justify-center rounded-xl border transition ${
                 isDark
-                  ? 'border-white/10 bg-zinc-900 text-amber-400 hover:bg-zinc-800'
-                  : 'border-stone-300 bg-white text-amber-700 hover:bg-stone-100'
+                  ? 'border-white/10 bg-zinc-900 text-[#e2c792] hover:bg-zinc-800'
+                  : 'border-stone-300 bg-white text-[#8a652a] hover:bg-stone-100'
               }`}
             >
               {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -726,27 +863,39 @@ export function App() {
         </div>
       )}
 
-      {/* Main Bookshelf */}
+      {/* Main Collector's Gallery Bookshelf */}
       <BookshelfView
         books={books}
+        folders={folders}
         categories={categories}
+        currentFolderId={currentFolderId}
         isDark={isDark}
         gridColumns={settings.gridColumns}
         sortField={settings.sortField}
         sortDirection={settings.sortDirection}
         importProgress={importProgress}
+        onSelectFolder={setCurrentFolderId}
+        onOpenCreateFolder={(parentId) => setFolderEditorState({ mode: 'create', parentId })}
+        onOpenEditFolder={(folder) => setFolderEditorState({ mode: 'edit', folder })}
         onChangeGridColumns={(cols) =>
           void handleUpdateSettings({ ...settings, gridColumns: cols })
         }
         onChangeSort={(field: SortField, direction: SortDirection) =>
           void handleUpdateSettings({ ...settings, sortField: field, sortDirection: direction })
         }
-        onTriggerImport={() => setShowImportModal(true)}
+        onTriggerImport={(folderId) => setImportModalFolderId(folderId)}
         onOpenBook={handleOpenBook}
         onOpenBookMenu={(book) => setMenuBook(book)}
         onOpenQuickCategorize={(book) => setQuickCategorizeBook(book)}
         onOpenCategoryManager={() => setShowCategoriesModal(true)}
         onBatchMoveToCategory={handleBatchMoveToCategory}
+        onOpenBatchMoveToFolder={(ids) =>
+          setMoveSheetState({
+            bookIds: ids,
+            title: `將已勾選的 ${ids.length} 本書籍移至：`,
+            currentFolderId,
+          })
+        }
         onBatchDelete={handleBatchDelete}
       />
 
@@ -761,18 +910,86 @@ export function App() {
         />
       )}
 
-      {/* Import-and-Categorize Modal */}
-      {showImportModal && (
+      {/* Import-and-Locate Modal */}
+      {importModalFolderId !== undefined && (
         <ImportModal
+          folders={folders}
+          defaultFolderId={importModalFolderId}
           categories={categories}
           isDark={isDark}
-          onClose={() => setShowImportModal(false)}
-          onPickFilesForCategory={handlePickFilesForCategory}
+          onClose={() => setImportModalFolderId(undefined)}
+          onPickFiles={handlePickFiles}
           onQuickCreateCategory={handleAddCategory}
         />
       )}
 
-      {/* One-Tap Quick Categorize Bottom Sheet */}
+      {/* Folder Create / Edit / Safe Delete Modal */}
+      {folderEditorState && (
+        <FolderEditorModal
+          mode={folderEditorState.mode}
+          parentFolderName={
+            folderEditorState.mode === 'create'
+              ? folderEditorState.parentId
+                ? folders.find((f) => f.id === folderEditorState.parentId)?.name ?? '藏書閣'
+                : '藏書閣根目錄'
+              : folderEditorState.folder.parentId
+                ? folders.find((f) => f.id === folderEditorState.folder.parentId)?.name ?? '藏書閣'
+                : '藏書閣根目錄'
+          }
+          folder={folderEditorState.mode === 'edit' ? folderEditorState.folder : undefined}
+          booksInFolder={
+            folderEditorState.mode === 'edit'
+              ? books.filter((b) =>
+                  b.folderId
+                    ? getDescendantFolderIds(folders, folderEditorState.folder.id).has(b.folderId)
+                    : false
+                )
+              : []
+          }
+          isDark={isDark}
+          onClose={() => setFolderEditorState(null)}
+          onSave={async (data) => {
+            if (folderEditorState.mode === 'create') {
+              await handleCreateFolder({
+                name: data.name,
+                parentId: folderEditorState.parentId,
+                accentColor: data.accentColor,
+                icon: data.icon,
+              });
+            } else {
+              await handleUpdateFolder(folderEditorState.folder, data);
+            }
+          }}
+          onDeleteKeepBooks={handleDeleteFolderKeepBooks}
+          onDeleteAll={handleDeleteFolderAll}
+        />
+      )}
+
+      {/* Tree Move-to-Folder Bottom Sheet */}
+      {moveSheetState && (
+        <MoveToFolderSheet
+          title={moveSheetState.title}
+          currentFolderId={moveSheetState.currentFolderId}
+          folders={folders}
+          bookCountByFolder={bookCountByFolder}
+          isDark={isDark}
+          onClose={() => setMoveSheetState(null)}
+          onMoveTo={async (targetFolderId) => {
+            await handleMoveBooksToFolder(moveSheetState.bookIds, targetFolderId);
+          }}
+          onCreateSubfolderAndMove={async (name, parentId) => {
+            const created = await handleCreateFolder({
+              name,
+              parentId,
+              accentColor: 'champagne',
+              icon: 'folder',
+            });
+            await handleMoveBooksToFolder(moveSheetState.bookIds, created.id);
+          }}
+        />
+      )}
+
+      {/* One-Tap Quick Categorize (Tag) Bottom Sheet */}
       {quickCategorizeBook && (
         <QuickCategorizeSheet
           book={books.find((b) => b.id === quickCategorizeBook.id) ?? quickCategorizeBook}
@@ -792,10 +1009,20 @@ export function App() {
         <BookDetailModal
           book={menuBook}
           categories={categories}
+          currentFolder={
+            menuBook.folderId ? folders.find((f) => f.id === menuBook.folderId) ?? null : null
+          }
           isDark={isDark}
           onClose={() => setMenuBook(null)}
           onSave={handleSaveBook}
           onOpenCoverPicker={() => setCoverPickerBook(menuBook)}
+          onOpenMoveToFolder={() =>
+            setMoveSheetState({
+              bookIds: [menuBook.id],
+              title: menuBook.title,
+              currentFolderId: menuBook.folderId ?? null,
+            })
+          }
           onDelete={handleDeleteBook}
         />
       )}
@@ -816,7 +1043,7 @@ export function App() {
         />
       )}
 
-      {/* Category Manager Modal */}
+      {/* Category / Tag Manager Modal */}
       {showCategoriesModal && (
         <CategoryManagerModal
           categories={categories}
