@@ -239,6 +239,7 @@ export async function exportBackupData(): Promise<MangaShelfBackup> {
       fileName: b.fileName,
       title: b.title,
       fileSize: b.fileSize,
+      contentHash: b.contentHash,
       pageCount: b.pageCount,
       currentPage: b.currentPage,
       categoryIds: b.categoryIds,

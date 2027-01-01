@@ -9,6 +9,7 @@ import {
   deleteCategory,
   getAllBooks,
   getAllCategories,
+  getBookFile,
   getSettings,
   putBook,
   putBookFile,
@@ -20,17 +21,21 @@ import type {
   AppSettings,
   CategoryColorId,
   CategoryIconId,
+  DuplicateCandidate,
+  DuplicateResolution,
   ImportProgress,
   MangaBook,
   MangaCategory,
   SortDirection,
   SortField,
 } from './types';
+import { computeFileFingerprint } from './utils/fingerprint';
 import { generateId, stripPdfExtension } from './utils/format';
 import { BookshelfView } from './components/BookshelfView';
 import { BookDetailModal } from './components/BookDetailModal';
 import { CategoryManagerModal } from './components/CategoryManagerModal';
 import { CoverPickerModal } from './components/CoverPickerModal';
+import { DuplicateWarningModal } from './components/DuplicateWarningModal';
 import { ImportModal } from './components/ImportModal';
 import { LockScreen } from './components/LockScreen';
 import { MangaReader } from './components/MangaReader';
@@ -60,6 +65,13 @@ export function App() {
 
   // Pending target category for "匯入即歸類"
   const pendingImportCategoryRef = useRef<string | null>(null);
+
+  // Pending duplicate resolution session
+  const [pendingDuplicateSession, setPendingDuplicateSession] = useState<{
+    newItems: Array<{ file: File; contentHash: string; restoreBook?: MangaBook }>;
+    duplicates: DuplicateCandidate[];
+    targetCategoryId: string | null;
+  } | null>(null);
 
   const [importProgress, setImportProgress] = useState<ImportProgress>({
     active: false,
@@ -167,7 +179,109 @@ export function App() {
     fileInputRef.current?.click();
   };
 
-  // Batch import 50+ PDFs sequentially with automatic target category assignment
+  // Execute final import queue sequentially (keeps iPad / mobile RAM low)
+  const executeImportQueue = async (
+    tasks: Array<{
+      file: File;
+      contentHash: string;
+      mode: 'new' | 'restore' | 'overwrite' | 'keepBoth';
+      existingBook?: MangaBook;
+    }>,
+    targetCategoryId: string | null
+  ) => {
+    if (tasks.length === 0) return;
+
+    setImportProgress({
+      active: true,
+      total: tasks.length,
+      completed: 0,
+      currentFileName: tasks[0].file.name,
+      errors: [],
+    });
+
+    const errors: string[] = [];
+
+    for (let i = 0; i < tasks.length; i++) {
+      const task = tasks[i];
+      const { file, contentHash, mode, existingBook } = task;
+      setImportProgress({
+        active: true,
+        total: tasks.length,
+        completed: i,
+        currentFileName: file.name,
+        errors,
+      });
+
+      try {
+        if ((mode === 'overwrite' || mode === 'restore') && existingBook) {
+          const targetCoverPage = existingBook.coverPage || 1;
+          const { pageCount, coverThumb } = await extractPdfMetaAndCover(file, targetCoverPage);
+          const mergedCats =
+            mode === 'restore' &&
+            targetCategoryId &&
+            !existingBook.categoryIds.includes(targetCategoryId)
+              ? [...existingBook.categoryIds, targetCategoryId]
+              : existingBook.categoryIds;
+
+          const updatedBook: MangaBook = {
+            ...existingBook,
+            fileSize: file.size,
+            contentHash,
+            pageCount,
+            coverThumb,
+            categoryIds: mergedCats,
+            currentPage: Math.min(Math.max(1, existingBook.currentPage || 1), pageCount),
+            missingFile: false,
+          };
+          await putBookFile(existingBook.id, file);
+          await putBook(updatedBook);
+        } else {
+          const { pageCount, coverThumb } = await extractPdfMetaAndCover(file, 1);
+          const bookId = generateId();
+          const baseTitle = stripPdfExtension(file.name);
+          const finalTitle =
+            mode === 'keepBoth' && existingBook && baseTitle === existingBook.title
+              ? `${baseTitle} (副本)`
+              : baseTitle;
+
+          const bookRecord: MangaBook = {
+            id: bookId,
+            fileName: file.name,
+            title: finalTitle,
+            fileSize: file.size,
+            contentHash,
+            pageCount,
+            currentPage: 1,
+            categoryIds: targetCategoryId ? [targetCategoryId] : [],
+            coverPage: 1,
+            coverThumb,
+            addedAt: Date.now() + i,
+            lastReadAt: null,
+            missingFile: false,
+          };
+          await putBookFile(bookId, file);
+          await putBook(bookRecord);
+        }
+      } catch {
+        errors.push(file.name);
+      }
+    }
+
+    await refreshLibrary();
+    setImportProgress({
+      active: false,
+      total: tasks.length,
+      completed: tasks.length,
+      currentFileName: '',
+      errors,
+    });
+
+    if (errors.length > 0) {
+      window.alert(`有 ${errors.length} 個 PDF 匯入失敗：\n${errors.slice(0, 5).join('\n')}`);
+    }
+  };
+
+  // Batch import 50+ PDFs with automatic fileSize + SHA-256 fingerprint duplicate detection
   const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []).filter(
       (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
@@ -182,13 +296,32 @@ export function App() {
       active: true,
       total: files.length,
       completed: 0,
-      currentFileName: files[0].name,
+      currentFileName: `正在掃描指紋：${files[0].name}`,
       errors: [],
     });
 
     const existingBooks = await getAllBooks();
-    const byFileName = new Map(existingBooks.map((b) => [b.fileName.toLowerCase(), b]));
-    const errors: string[] = [];
+    const byHash = new Map<string, MangaBook>();
+    const bySizeNoHash = new Map<number, MangaBook[]>();
+    const missingByFileName = new Map<string, MangaBook>();
+
+    for (const b of existingBooks) {
+      if (b.missingFile) {
+        missingByFileName.set(b.fileName.toLowerCase(), b);
+        continue;
+      }
+      if (b.contentHash) {
+        byHash.set(b.contentHash, b);
+      } else {
+        const list = bySizeNoHash.get(b.fileSize) ?? [];
+        list.push(b);
+        bySizeNoHash.set(b.fileSize, list);
+      }
+    }
+
+    const newItems: Array<{ file: File; contentHash: string; restoreBook?: MangaBook }> = [];
+    const duplicates: DuplicateCandidate[] = [];
+    const seenBatchHashes = new Map<string, MangaBook>();
 
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
@@ -196,69 +329,129 @@ export function App() {
         active: true,
         total: files.length,
         completed: i,
-        currentFileName: file.name,
-        errors,
+        currentFileName: `正在比對指紋：${file.name}`,
+        errors: [],
       });
 
-      try {
-        const existing = byFileName.get(file.name.toLowerCase());
-        const targetCoverPage = existing?.coverPage || 1;
-        const { pageCount, coverThumb } = await extractPdfMetaAndCover(file, targetCoverPage);
+      const contentHash = await computeFileFingerprint(file);
 
-        const bookId = existing?.id || generateId();
-        const mergedCats = existing
-          ? targetCategoryId && !existing.categoryIds.includes(targetCategoryId)
-            ? [...existing.categoryIds, targetCategoryId]
-            : existing.categoryIds
-          : targetCategoryId
-            ? [targetCategoryId]
-            : [];
+      // 1. JSON-restored placeholder matching by fileName -> seamlessly restore without duplicate warning
+      const missingMatch = missingByFileName.get(file.name.toLowerCase());
+      if (missingMatch) {
+        newItems.push({ file, contentHash, restoreBook: missingMatch });
+        missingByFileName.delete(file.name.toLowerCase());
+        continue;
+      }
 
-        const bookRecord: MangaBook = existing
-          ? {
-              ...existing,
-              fileSize: file.size,
-              pageCount,
-              coverThumb,
-              categoryIds: mergedCats,
-              currentPage: Math.min(Math.max(1, existing.currentPage || 1), pageCount),
-              missingFile: false,
-            }
-          : {
-              id: bookId,
-              fileName: file.name,
-              title: stripPdfExtension(file.name),
-              fileSize: file.size,
-              pageCount,
-              currentPage: 1,
-              categoryIds: mergedCats,
-              coverPage: 1,
-              coverThumb,
-              addedAt: Date.now() + i,
-              lastReadAt: null,
-              missingFile: false,
-            };
+      // 2. Lazily compute fingerprint for older books that share the exact same fileSize
+      const legacyCandidates = bySizeNoHash.get(file.size);
+      if (legacyCandidates && legacyCandidates.length > 0) {
+        for (const legacy of legacyCandidates) {
+          const blob = await getBookFile(legacy.id);
+          if (blob) {
+            const legacyHash = await computeFileFingerprint(blob);
+            legacy.contentHash = legacyHash;
+            await putBook(legacy);
+            byHash.set(legacyHash, legacy);
+          }
+        }
+        bySizeNoHash.delete(file.size);
+      }
 
-        await putBookFile(bookId, file);
-        await putBook(bookRecord);
-        byFileName.set(file.name.toLowerCase(), bookRecord);
-      } catch {
-        errors.push(file.name);
+      // 3. Check fingerprint match against existing library or earlier file in this batch
+      const matchedExisting = byHash.get(contentHash) ?? seenBatchHashes.get(contentHash);
+      if (matchedExisting) {
+        duplicates.push({
+          id: generateId(),
+          file,
+          contentHash,
+          existingBook: matchedExisting,
+          matchType: 'fingerprint',
+        });
+      } else {
+        newItems.push({ file, contentHash });
+        seenBatchHashes.set(contentHash, {
+          id: `batch-${i}`,
+          fileName: file.name,
+          title: stripPdfExtension(file.name),
+          fileSize: file.size,
+          contentHash,
+          pageCount: 0,
+          currentPage: 1,
+          categoryIds: [],
+          coverPage: 1,
+          coverThumb: '',
+          addedAt: Date.now(),
+          lastReadAt: null,
+        });
       }
     }
 
-    await refreshLibrary();
     setImportProgress({
       active: false,
       total: files.length,
       completed: files.length,
       currentFileName: '',
-      errors,
+      errors: [],
     });
 
-    if (errors.length > 0) {
-      window.alert(`有 ${errors.length} 個 PDF 匯入失敗：\n${errors.slice(0, 5).join('\n')}`);
+    if (duplicates.length > 0) {
+      setPendingDuplicateSession({
+        newItems,
+        duplicates,
+        targetCategoryId,
+      });
+    } else {
+      await executeImportQueue(
+        newItems.map((item) => ({
+          file: item.file,
+          contentHash: item.contentHash,
+          mode: item.restoreBook ? 'restore' : 'new',
+          existingBook: item.restoreBook,
+        })),
+        targetCategoryId
+      );
     }
+  };
+
+  const handleResolveDuplicates = async (resolutions: Record<string, DuplicateResolution>) => {
+    const session = pendingDuplicateSession;
+    setPendingDuplicateSession(null);
+    if (!session) return;
+
+    const tasks: Array<{
+      file: File;
+      contentHash: string;
+      mode: 'new' | 'restore' | 'overwrite' | 'keepBoth';
+      existingBook?: MangaBook;
+    }> = session.newItems.map((item) => ({
+      file: item.file,
+      contentHash: item.contentHash,
+      mode: item.restoreBook ? 'restore' : 'new',
+      existingBook: item.restoreBook,
+    }));
+
+    for (const dup of session.duplicates) {
+      const action = resolutions[dup.id] ?? 'skip';
+      if (action === 'skip') continue;
+      if (action === 'overwrite' && !dup.existingBook.id.startsWith('batch-')) {
+        tasks.push({
+          file: dup.file,
+          contentHash: dup.contentHash,
+          mode: 'overwrite',
+          existingBook: dup.existingBook,
+        });
+      } else if (action === 'keepBoth') {
+        tasks.push({
+          file: dup.file,
+          contentHash: dup.contentHash,
+          mode: 'keepBoth',
+          existingBook: dup.existingBook,
+        });
+      }
+    }
+
+    await executeImportQueue(tasks, session.targetCategoryId);
   };
 
   const handleOpenBook = (book: MangaBook) => {
@@ -489,6 +682,17 @@ export function App() {
         onBatchMoveToCategory={handleBatchMoveToCategory}
         onBatchDelete={handleBatchDelete}
       />
+
+      {/* Duplicate File Warning Modal */}
+      {pendingDuplicateSession && (
+        <DuplicateWarningModal
+          duplicates={pendingDuplicateSession.duplicates}
+          newFileCount={pendingDuplicateSession.newItems.length}
+          isDark={isDark}
+          onCancel={() => setPendingDuplicateSession(null)}
+          onResolve={(resolutions) => void handleResolveDuplicates(resolutions)}
+        />
+      )}
 
       {/* Import-and-Categorize Modal */}
       {showImportModal && (

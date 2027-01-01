@@ -35,6 +35,8 @@ export interface MangaBook {
   fileName: string;
   title: string;
   fileSize: number;
+  /** File fingerprint: `${fileSize}:${sha256}` for content-based duplicate detection */
+  contentHash?: string;
   pageCount: number;
   currentPage: number;
   categoryIds: string[];
@@ -44,6 +46,16 @@ export interface MangaBook {
   lastReadAt: number | null;
   /** True when restored from JSON backup before the user re-imports the matching PDF file */
   missingFile?: boolean;
+}
+
+export type DuplicateResolution = 'skip' | 'overwrite' | 'keepBoth';
+
+export interface DuplicateCandidate {
+  id: string;
+  file: File;
+  contentHash: string;
+  existingBook: MangaBook;
+  matchType: 'fingerprint' | 'fileName';
 }
 
 export interface MangaCategory {
@@ -85,6 +97,7 @@ export interface MangaShelfBackup {
     fileName: string;
     title: string;
     fileSize: number;
+    contentHash?: string;
     pageCount: number;
     currentPage: number;
     categoryIds: string[];
