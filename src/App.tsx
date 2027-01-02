@@ -53,6 +53,7 @@ import { CategoryManagerModal } from './components/CategoryManagerModal';
 import { CoverPickerModal } from './components/CoverPickerModal';
 import { DuplicateWarningModal } from './components/DuplicateWarningModal';
 import { FolderEditorModal } from './components/FolderEditorModal';
+import { GalleryLightbox } from './components/GalleryLightbox';
 import { ImportModal } from './components/ImportModal';
 import { LockScreen } from './components/LockScreen';
 import { MangaReader } from './components/MangaReader';
@@ -76,8 +77,12 @@ export function App() {
   const [resumeSignal, setResumeSignal] = useState(0);
   const [privacyShieldVisible, setPrivacyShieldVisible] = useState(false);
 
-  // Active modals / reader
+  // Active modals / reader / gallery lightbox
   const [readingBook, setReadingBook] = useState<MangaBook | null>(null);
+  const [lightboxSession, setLightboxSession] = useState<{
+    books: MangaBook[];
+    initialBookId: string;
+  } | null>(null);
   const [menuBook, setMenuBook] = useState<MangaBook | null>(null);
   const [quickCategorizeBook, setQuickCategorizeBook] = useState<MangaBook | null>(null);
   const [coverPickerBook, setCoverPickerBook] = useState<MangaBook | null>(null);
@@ -913,6 +918,13 @@ export function App() {
         }
         onTriggerImport={(folderId) => setImportModalFolderId(folderId)}
         onOpenBook={handleOpenBook}
+        onOpenGalleryLightbox={(book, visibleBooks) => {
+          if (book.missingFile) {
+            handleOpenBook(book);
+            return;
+          }
+          setLightboxSession({ books: visibleBooks, initialBookId: book.id });
+        }}
         onOpenBookMenu={(book) => setMenuBook(book)}
         onOpenQuickCategorize={(book) => setQuickCategorizeBook(book)}
         onOpenCategoryManager={() => setShowCategoriesModal(true)}
@@ -1119,6 +1131,18 @@ export function App() {
           }
           onProgressChange={handleProgressChange}
           onClose={() => setReadingBook(null)}
+        />
+      )}
+
+      {/* Fullscreen Photos-Grade Gallery Lightbox (Masonry Mode) */}
+      {lightboxSession && (
+        <GalleryLightbox
+          books={lightboxSession.books.map((lb) => books.find((b) => b.id === lb.id) ?? lb)}
+          initialBookId={lightboxSession.initialBookId}
+          onClose={() => setLightboxSession(null)}
+          onOpenInFullReader={(book) => setReadingBook(book)}
+          onOpenQuickTag={(book) => setQuickCategorizeBook(book)}
+          onProgressChange={handleProgressChange}
         />
       )}
 

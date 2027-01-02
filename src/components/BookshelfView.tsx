@@ -59,6 +59,7 @@ interface BookshelfViewProps {
   onChangeSort: (field: SortField, direction: SortDirection) => void;
   onTriggerImport: (folderId: string | null) => void;
   onOpenBook: (book: MangaBook) => void;
+  onOpenGalleryLightbox: (book: MangaBook, visibleBooks: MangaBook[]) => void;
   onOpenBookMenu: (book: MangaBook) => void;
   onOpenQuickCategorize: (book: MangaBook) => void;
   onOpenCategoryManager: () => void;
@@ -103,6 +104,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   onChangeSort,
   onTriggerImport,
   onOpenBook,
+  onOpenGalleryLightbox,
   onOpenBookMenu,
   onOpenQuickCategorize,
   onOpenCategoryManager,
@@ -868,7 +870,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                   book={book}
                   selectionMode={selectionMode}
                   isSelected={selectedIds.has(book.id)}
-                  onOpen={onOpenBook}
+                  onOpen={(b) => onOpenGalleryLightbox(b, filteredBooks)}
                   onToggleSelect={toggleSelect}
                   onOpenMenu={onOpenBookMenu}
                 />

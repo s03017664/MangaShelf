@@ -48,7 +48,7 @@ export const QuickCategorizeSheet: React.FC<QuickCategorizeSheetProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 backdrop-blur-xs"
+      className="fixed inset-0 z-[60] flex items-end justify-center bg-black/65 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
