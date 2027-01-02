@@ -65,6 +65,8 @@ export interface MangaFolder {
   icon: FolderIconId;
   /** Per-folder display style: 'bookshelf' (hardcover shelf) or 'masonry' (borderless gallery) */
   viewMode: FolderViewMode;
+  /** Independent folder lock: hides cover thumbnails on home & requires biometric/PIN to enter */
+  isLocked: boolean;
   sortOrder: number;
   createdAt: number;
 }

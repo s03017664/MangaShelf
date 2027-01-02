@@ -53,6 +53,7 @@ import { CategoryManagerModal } from './components/CategoryManagerModal';
 import { CoverPickerModal } from './components/CoverPickerModal';
 import { DuplicateWarningModal } from './components/DuplicateWarningModal';
 import { FolderEditorModal } from './components/FolderEditorModal';
+import { FolderUnlockModal } from './components/FolderUnlockModal';
 import { GalleryLightbox } from './components/GalleryLightbox';
 import { ImportModal } from './components/ImportModal';
 import { LockScreen } from './components/LockScreen';
@@ -71,6 +72,9 @@ export function App() {
 
   // Active folder navigation (null = Root Collector's Home)
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null);
+  // In-memory unlocked folder IDs (cleared on returning to Root Home or app background!)
+  const [unlockedFolderIds, setUnlockedFolderIds] = useState<Set<string>>(new Set());
+  const [pendingUnlockFolder, setPendingUnlockFolder] = useState<MangaFolder | null>(null);
 
   // Security states
   const [locked, setLocked] = useState(false);
@@ -190,10 +194,22 @@ export function App() {
     const shieldEnabled = settings.appLock.privacyShieldEnabled;
     const lockEnabled = settings.appLock.enabled;
 
+    const lockAllFoldersOnBackground = () => {
+      setUnlockedFolderIds(new Set());
+      setPendingUnlockFolder(null);
+      setCurrentFolderId((prev) => {
+        if (!prev) return null;
+        return null;
+      });
+      setReadingBook(null);
+      setLightboxSession(null);
+    };
+
     const handleVisibilityChange = () => {
       if (document.hidden) {
         if (shieldEnabled) setPrivacyShieldVisible(true);
         if (lockEnabled) setLocked(true);
+        lockAllFoldersOnBackground();
       } else {
         setPrivacyShieldVisible(false);
         if (lockEnabled) {
@@ -220,6 +236,7 @@ export function App() {
         if (!isActive) {
           if (shieldEnabled) setPrivacyShieldVisible(true);
           if (lockEnabled) setLocked(true);
+          lockAllFoldersOnBackground();
         } else {
           setPrivacyShieldVisible(false);
           if (lockEnabled) {
@@ -620,6 +637,44 @@ export function App() {
     setBooks((prev) => prev.filter((b) => !idSet.has(b.id)));
   };
 
+  // Folder navigation with mandatory biometric/PIN unlock gate & auto re-lock on returning home
+  const handleSelectFolder = useCallback(
+    (targetFolderId: string | null) => {
+      if (targetFolderId === null) {
+        // Returning to Root Home -> immediately re-lock all folders!
+        setUnlockedFolderIds(new Set());
+        setCurrentFolderId(null);
+        return;
+      }
+
+      const target = folders.find((f) => f.id === targetFolderId);
+      if (!target) {
+        setCurrentFolderId(null);
+        return;
+      }
+
+      // Check if target folder (or any ancestor) is locked and not yet unlocked in this session
+      let cursor: MangaFolder | undefined = target;
+      let guard = 0;
+      let lockedGate: MangaFolder | null = null;
+      while (cursor && guard < 20) {
+        if (cursor.isLocked && !unlockedFolderIds.has(cursor.id)) {
+          lockedGate = cursor;
+        }
+        cursor = cursor.parentId ? folders.find((f) => f.id === cursor!.parentId) : undefined;
+        guard++;
+      }
+
+      if (lockedGate) {
+        setPendingUnlockFolder(target);
+        return;
+      }
+
+      setCurrentFolderId(targetFolderId);
+    },
+    [folders, unlockedFolderIds]
+  );
+
   /* ==================== FOLDER HANDLERS ==================== */
 
   const handleCreateFolder = async (data: {
@@ -628,6 +683,7 @@ export function App() {
     accentColor: FolderAccentColor;
     icon: FolderIconId;
     viewMode?: FolderViewMode;
+    isLocked?: boolean;
   }): Promise<MangaFolder> => {
     const parentFolder = data.parentId ? folders.find((f) => f.id === data.parentId) : undefined;
     const resolvedViewMode: FolderViewMode =
@@ -644,6 +700,7 @@ export function App() {
       accentColor: data.accentColor,
       icon: data.icon,
       viewMode: resolvedViewMode,
+      isLocked: data.isLocked ?? (data.parentId === null),
       sortOrder: folders.length,
       createdAt: Date.now(),
     };
@@ -659,6 +716,7 @@ export function App() {
       accentColor: FolderAccentColor;
       icon: FolderIconId;
       viewMode: FolderViewMode;
+      isLocked: boolean;
       coverBookId: string | null;
       customCover: string | null;
     }
@@ -784,7 +842,7 @@ export function App() {
           {/* App Brand & Version */}
           <button
             type="button"
-            onClick={() => setCurrentFolderId(null)}
+            onClick={() => handleSelectFolder(null)}
             className="flex items-center gap-2.5 min-w-0 text-left"
           >
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#e2c792] to-[#a98445] text-zinc-950 shadow-md shadow-amber-900/25">
@@ -901,12 +959,13 @@ export function App() {
         folders={folders}
         categories={categories}
         currentFolderId={currentFolderId}
+        unlockedFolderIds={unlockedFolderIds}
         isDark={isDark}
         gridColumns={settings.gridColumns}
         sortField={settings.sortField}
         sortDirection={settings.sortDirection}
         importProgress={importProgress}
-        onSelectFolder={setCurrentFolderId}
+        onSelectFolder={handleSelectFolder}
         onOpenCreateFolder={(parentId) => setFolderEditorState({ mode: 'create', parentId })}
         onOpenEditFolder={(folder) => setFolderEditorState({ mode: 'edit', folder })}
         onToggleFolderViewMode={handleToggleFolderViewMode}
@@ -984,6 +1043,11 @@ export function App() {
                 : 'bookshelf'
               : folderEditorState.folder.viewMode
           }
+          defaultLocked={
+            folderEditorState.mode === 'create'
+              ? folderEditorState.parentId === null
+              : folderEditorState.folder.isLocked
+          }
           booksInFolder={
             folderEditorState.mode === 'edit'
               ? books.filter((b) =>
@@ -1003,6 +1067,7 @@ export function App() {
                 accentColor: data.accentColor,
                 icon: data.icon,
                 viewMode: data.viewMode,
+                isLocked: data.isLocked,
               });
             } else {
               await handleUpdateFolder(folderEditorState.folder, data);
@@ -1143,6 +1208,43 @@ export function App() {
           onOpenInFullReader={(book) => setReadingBook(book)}
           onOpenQuickTag={(book) => setQuickCategorizeBook(book)}
           onProgressChange={handleProgressChange}
+        />
+      )}
+
+      {/* Per-Folder Independent Unlock Gate */}
+      {pendingUnlockFolder && (
+        <FolderUnlockModal
+          folder={pendingUnlockFolder}
+          appLock={settings.appLock}
+          onSaveNewPin={async (pinHash, pinSalt) => {
+            await handleUpdateSettings({
+              ...settings,
+              appLock: {
+                ...settings.appLock,
+                pinHash,
+                pinSalt,
+              },
+            });
+          }}
+          onUnlocked={(unlockedFolder) => {
+            // Unlock the target folder and all its ancestors for this session
+            setUnlockedFolderIds((prev) => {
+              const next = new Set(prev);
+              let cursor: MangaFolder | undefined = unlockedFolder;
+              let guard = 0;
+              while (cursor && guard < 20) {
+                next.add(cursor.id);
+                cursor = cursor.parentId
+                  ? folders.find((f) => f.id === cursor!.parentId)
+                  : undefined;
+                guard++;
+              }
+              return next;
+            });
+            setPendingUnlockFolder(null);
+            setCurrentFolderId(unlockedFolder.id);
+          }}
+          onCancel={() => setPendingUnlockFolder(null)}
         />
       )}
 

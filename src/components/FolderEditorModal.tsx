@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { AlertTriangle, BookOpen, Check, ImagePlus, LayoutDashboard, RotateCcw, Trash2, X } from 'lucide-react';
+import { AlertTriangle, BookOpen, Check, ImagePlus, LayoutDashboard, Lock, RotateCcw, Trash2, X } from 'lucide-react';
 import type { FolderAccentColor, FolderIconId, FolderViewMode, MangaBook, MangaFolder } from '../types';
 import { FOLDER_ACCENTS, FOLDER_ICONS } from '../constants/folders';
 import { FolderIcon } from './FolderIcon';
@@ -8,6 +8,7 @@ interface FolderEditorModalProps {
   mode: 'create' | 'edit';
   parentFolderName: string;
   defaultViewMode?: FolderViewMode;
+  defaultLocked?: boolean;
   folder?: MangaFolder;
   booksInFolder?: MangaBook[];
   isDark: boolean;
@@ -17,6 +18,7 @@ interface FolderEditorModalProps {
     accentColor: FolderAccentColor;
     icon: FolderIconId;
     viewMode: FolderViewMode;
+    isLocked: boolean;
     coverBookId: string | null;
     customCover: string | null;
   }) => Promise<void>;
@@ -28,6 +30,7 @@ export const FolderEditorModal: React.FC<FolderEditorModalProps> = ({
   mode,
   parentFolderName,
   defaultViewMode = 'bookshelf',
+  defaultLocked = false,
   folder,
   booksInFolder = [],
   isDark,
@@ -42,6 +45,7 @@ export const FolderEditorModal: React.FC<FolderEditorModalProps> = ({
   );
   const [icon, setIcon] = useState<FolderIconId>(folder?.icon ?? 'book-open');
   const [viewMode, setViewMode] = useState<FolderViewMode>(folder?.viewMode ?? defaultViewMode);
+  const [isLocked, setIsLocked] = useState<boolean>(folder?.isLocked ?? defaultLocked);
   const [coverBookId, setCoverBookId] = useState<string | null>(folder?.coverBookId ?? null);
   const [customCover, setCustomCover] = useState<string | null>(folder?.customCover ?? null);
 
@@ -84,6 +88,7 @@ export const FolderEditorModal: React.FC<FolderEditorModalProps> = ({
       accentColor,
       icon,
       viewMode,
+      isLocked,
       coverBookId,
       customCover,
     });
@@ -139,6 +144,36 @@ export const FolderEditorModal: React.FC<FolderEditorModalProps> = ({
                   : 'border-stone-300 bg-white text-stone-900'
               }`}
             />
+          </div>
+
+          {/* Independent Folder Lock Toggle */}
+          <div
+            className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 ${
+              isDark ? 'border-white/10 bg-zinc-900/70' : 'border-stone-200 bg-white'
+            }`}
+          >
+            <div className="flex items-center gap-2.5">
+              <Lock className="h-4 w-4 text-[#c9a96e]" />
+              <div>
+                <p className="text-xs font-bold">資料夾獨立上鎖（防劇透封面）</p>
+                <p className="text-[10px] opacity-60">
+                  隱藏首頁縮圖並於進入前要求指紋／PIN 驗證
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsLocked((v) => !v)}
+              className={`rounded-full px-3 py-1 text-xs font-bold transition ${
+                isLocked
+                  ? 'bg-[#c9a96e] text-zinc-950'
+                  : isDark
+                    ? 'bg-zinc-800 text-zinc-400'
+                    : 'bg-stone-200 text-stone-600'
+              }`}
+            >
+              {isLocked ? '已上鎖' : '未上鎖'}
+            </button>
           </div>
 
           {/* Per-Folder View Mode Selector */}

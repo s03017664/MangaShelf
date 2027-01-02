@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { MoreVertical } from 'lucide-react';
+import { Lock, MoreVertical } from 'lucide-react';
 import type { MangaBook, MangaFolder } from '../types';
 import { getFolderAccentTheme } from '../constants/folders';
 import { FolderIcon } from './FolderIcon';
@@ -10,6 +10,7 @@ interface FolderCardProps {
   totalBookCount: number;
   subfolderCount: number;
   isDark: boolean;
+  isUnlocked?: boolean;
   variant?: 'large' | 'compact';
   onOpen: (folder: MangaFolder) => void;
   onEdit: (folder: MangaFolder) => void;
@@ -21,6 +22,7 @@ export const FolderCard: React.FC<FolderCardProps> = ({
   totalBookCount,
   subfolderCount,
   isDark,
+  isUnlocked = false,
   variant = 'large',
   onOpen,
   onEdit,
@@ -29,13 +31,16 @@ export const FolderCard: React.FC<FolderCardProps> = ({
   const longPressTriggered = useRef(false);
 
   const theme = getFolderAccentTheme(folder.accentColor);
-  const customCoverUrl =
-    folder.customCover ||
-    (folder.coverBookId
-      ? previewBooks.find((b) => b.id === folder.coverBookId)?.coverThumb
-      : null);
+  const hideSpoilerContent = folder.isLocked && !isUnlocked;
 
-  const covers = previewBooks.filter((b) => b.coverThumb).slice(0, 3);
+  const customCoverUrl = hideSpoilerContent
+    ? null
+    : folder.customCover ||
+      (folder.coverBookId
+        ? previewBooks.find((b) => b.id === folder.coverBookId)?.coverThumb
+        : null);
+
+  const covers = hideSpoilerContent ? [] : previewBooks.filter((b) => b.coverThumb).slice(0, 3);
 
   const startLongPress = () => {
     longPressTriggered.current = false;
@@ -87,6 +92,20 @@ export const FolderCard: React.FC<FolderCardProps> = ({
           : `${theme.gradientLight} ${theme.ringLight} shadow-stone-900/10`
       } ${isCompact ? 'w-48 sm:w-56 shrink-0 aspect-[16/10]' : 'aspect-[16/11] w-full'}`}
     >
+      {/* Top-left Lock Badge when folder is locked */}
+      {folder.isLocked && (
+        <div
+          className={`absolute left-3 top-3 z-20 inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[10px] font-semibold backdrop-blur-md ring-1 ${
+            isDark
+              ? 'bg-black/45 text-[#e2c792] ring-[#c9a96e]/35'
+              : 'bg-white/75 text-[#7a5822] ring-[#b58d4c]/35'
+          }`}
+        >
+          <Lock className="h-3 w-3" />
+          <span>{isUnlocked ? '已解鎖' : '私密典藏'}</span>
+        </div>
+      )}
+
       {/* Top-right Edit Menu Button */}
       <button
         type="button"
@@ -178,15 +197,20 @@ export const FolderCard: React.FC<FolderCardProps> = ({
             )}
           </div>
         ) : (
-          /* Minimalist Collector Emblem when folder is empty */
-          <div className="flex h-full w-full items-center justify-center pb-10">
+          /* Minimalist Collector Slipcase Emblem (used when locked/spoiler-free or empty) */
+          <div className="relative flex h-full w-full flex-col items-center justify-center pb-10">
             <div
-              className={`flex h-14 w-14 items-center justify-center rounded-2xl ring-1 ring-current/15 ${
+              className={`flex h-16 w-16 items-center justify-center rounded-2xl ring-1 ring-current/15 shadow-inner transition-transform duration-300 group-hover:scale-105 ${
                 isDark ? theme.iconBgDark : theme.iconBgLight
               }`}
             >
-              <FolderIcon icon={folder.icon} className="h-7 w-7 opacity-90" />
+              <FolderIcon icon={folder.icon} className="h-8 w-8 opacity-90" />
             </div>
+            {hideSpoilerContent && (
+              <span className="mt-2.5 text-[11px] font-medium tracking-widest opacity-45">
+                點擊驗證解鎖
+              </span>
+            )}
           </div>
         )}
 

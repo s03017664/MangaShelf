@@ -46,6 +46,7 @@ interface BookshelfViewProps {
   folders: MangaFolder[];
   categories: MangaCategory[];
   currentFolderId: string | null;
+  unlockedFolderIds: Set<string>;
   isDark: boolean;
   gridColumns: number;
   sortField: SortField;
@@ -91,6 +92,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   folders,
   categories,
   currentFolderId,
+  unlockedFolderIds,
   isDark,
   gridColumns,
   sortField,
@@ -181,19 +183,35 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
     return stats;
   }, [folders, books]);
 
-  // Continue Reading strip (shown at Root Gallery Home)
-  const continueReadingBooks = useMemo(() => {
+  // Folder-isolated Continue Reading strip (ONLY shown inside an unlocked folder, strictly subtree-scoped!)
+  const folderContinueReadingBooks = useMemo(() => {
+    if (viewScope !== 'folders' || !currentFolderId) return [];
+    const subtreeIds = getDescendantFolderIds(folders, currentFolderId);
     return books
-      .filter((b) => b.lastReadAt !== null && !b.missingFile)
+      .filter((b) => b.folderId && subtreeIds.has(b.folderId) && b.lastReadAt !== null && !b.missingFile)
       .sort((a, b) => (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0))
       .slice(0, 5);
-  }, [books]);
+  }, [viewScope, currentFolderId, folders, books]);
+
+  // Helper: checks if a book sits inside any currently locked folder (prevents leakage in global scope)
+  const lockedSubtreeFolderIds = useMemo(() => {
+    const locked = new Set<string>();
+    for (const f of folders) {
+      if (f.isLocked && !unlockedFolderIds.has(f.id)) {
+        const sub = getDescendantFolderIds(folders, f.id);
+        sub.forEach((id) => locked.add(id));
+      }
+    }
+    return locked;
+  }, [folders, unlockedFolderIds]);
 
   // Scope-filtered books (before tag / search / status)
   const scopedBooks = useMemo(() => {
-    if (viewScope === 'global') return books;
+    if (viewScope === 'global') {
+      return books.filter((b) => !b.folderId || !lockedSubtreeFolderIds.has(b.folderId));
+    }
     if (currentFolderId === null) {
-      // Root level: books not yet placed in any folder
+      // Root level: ONLY truly unfiled books (folderId === null)
       return books.filter((b) => !b.folderId);
     }
     if (includeSubfolders) {
@@ -201,7 +219,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
       return books.filter((b) => b.folderId && ids.has(b.folderId));
     }
     return books.filter((b) => b.folderId === currentFolderId);
-  }, [viewScope, currentFolderId, includeSubfolders, folders, books]);
+  }, [viewScope, currentFolderId, includeSubfolders, folders, books, lockedSubtreeFolderIds]);
 
   const untaggedCountInScope = useMemo(
     () => scopedBooks.filter((b) => b.categoryIds.length === 0).length,
@@ -291,8 +309,8 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   const isInsideFolder = viewScope === 'folders' && currentFolderId !== null;
   const activeFolder = currentFolderId ? folderMap.get(currentFolderId) ?? null : null;
   const activeViewMode = isInsideFolder && activeFolder ? activeFolder.viewMode : 'bookshelf';
-  const showBooksSection =
-    viewScope === 'global' || isInsideFolder || scopedBooks.length > 0 || books.length === 0;
+  // At Root Home, ONLY show unfiled books section if there are actually unfiled (folderId === null) books!
+  const showBooksSection = viewScope === 'global' || isInsideFolder || scopedBooks.length > 0;
 
   return (
     <div className="mx-auto w-full max-w-7xl px-3 sm:px-5 pb-32 pt-3">
@@ -326,7 +344,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
         </div>
       )}
 
-      {/* Top View Scope Bar (藏書閣階層 vs 全域全部書籍) */}
+      {/* Top View Scope Bar — Minimalist at Root Home (zero spoiler) */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div
           className={`inline-flex rounded-full p-1 ring-1 ${
@@ -347,18 +365,20 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
             <Library className="h-3.5 w-3.5" />
             典藏資料夾
           </button>
-          <button
-            type="button"
-            onClick={() => setViewScope('global')}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
-              viewScope === 'global'
-                ? 'bg-[#c9a96e] text-zinc-950 shadow-sm'
-                : 'opacity-70 hover:opacity-100'
-            }`}
-          >
-            <Globe className="h-3.5 w-3.5" />
-            全域全部書籍 ({books.length})
-          </button>
+          {lockedSubtreeFolderIds.size === 0 && (
+            <button
+              type="button"
+              onClick={() => setViewScope('global')}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition ${
+                viewScope === 'global'
+                  ? 'bg-[#c9a96e] text-zinc-950 shadow-sm'
+                  : 'opacity-70 hover:opacity-100'
+              }`}
+            >
+              <Globe className="h-3.5 w-3.5" />
+              全域全部書籍 ({books.length})
+            </button>
+          )}
         </div>
 
         {isRootHome && (
@@ -465,25 +485,31 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
         </div>
       )}
 
-      {/* Root Home: Minimalist Continue Reading Strip */}
-      {isRootHome && continueReadingBooks.length > 0 && !selectionMode && (
-        <section className="mb-6">
+      {/* Per-Folder Isolated Continue Reading Strip (inside unlocked folder, strictly scoped!) */}
+      {isInsideFolder && folderContinueReadingBooks.length > 0 && !selectionMode && (
+        <section className="mb-5">
           <div className="mb-2.5 flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-xs sm:text-sm font-bold tracking-wider uppercase opacity-80">
               <span className="h-3.5 w-1 rounded-full bg-[#c9a96e]" />
               繼續閱讀
             </h2>
-            <span className="text-[11px] opacity-55">最近閱讀 {continueReadingBooks.length} 本</span>
+            <span className="text-[11px] opacity-55">
+              本資料夾最近 {folderContinueReadingBooks.length} 項
+            </span>
           </div>
           <div className="no-scrollbar flex gap-3 overflow-x-auto pb-1.5">
-            {continueReadingBooks.map((book) => {
+            {folderContinueReadingBooks.map((book) => {
               const pct =
                 book.pageCount > 0 ? Math.round((book.currentPage / book.pageCount) * 100) : 0;
               return (
                 <button
                   key={book.id}
                   type="button"
-                  onClick={() => onOpenBook(book)}
+                  onClick={() =>
+                    activeViewMode === 'masonry'
+                      ? onOpenGalleryLightbox(book, folderContinueReadingBooks)
+                      : onOpenBook(book)
+                  }
                   className="gallery-surface flex w-60 shrink-0 items-center gap-3 rounded-2xl border p-2.5 text-left transition hover:border-[#c9a96e]/50 active:scale-[0.98]"
                 >
                   <div className="h-18 w-12 shrink-0 overflow-hidden rounded-md bg-zinc-800 shadow-md">
@@ -518,7 +544,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
         </section>
       )}
 
-      {/* Root Home: Collector's Slipcase Folders Grid */}
+      {/* Root Home: Collector's Slipcase Folders Grid (Zero Spoiler when locked) */}
       {isRootHome && childFolders.length > 0 && (
         <section className="mb-7">
           <div className="mb-3 flex items-center justify-between">
@@ -526,7 +552,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
               <span className="h-3.5 w-1 rounded-full bg-[#c9a96e]" />
               典藏資料夾
             </h2>
-            <span className="text-[11px] opacity-55">長按資料夾可自訂封面與主題色</span>
+            <span className="text-[11px] opacity-55">點擊驗證解鎖 ・ 長按自訂設定</span>
           </div>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {childFolders.map((folder) => {
@@ -543,6 +569,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                   totalBookCount={st.totalBookCount}
                   subfolderCount={st.subfolderCount}
                   isDark={isDark}
+                  isUnlocked={unlockedFolderIds.has(folder.id)}
                   variant="large"
                   onOpen={(f) => onSelectFolder(f.id)}
                   onEdit={onOpenEditFolder}
@@ -586,6 +613,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                     totalBookCount={st.totalBookCount}
                     subfolderCount={st.subfolderCount}
                     isDark={isDark}
+                    isUnlocked={unlockedFolderIds.has(sub.id)}
                     variant="compact"
                     onOpen={(f) => onSelectFolder(f.id)}
                     onEdit={onOpenEditFolder}

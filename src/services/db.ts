@@ -165,6 +165,8 @@ export async function getAllFolders(): Promise<MangaFolder[]> {
       accentColor: f.accentColor ?? 'champagne',
       icon: f.icon ?? 'folder',
       viewMode: inferDefaultViewMode(f),
+      // Root folders default to locked (isLocked: true) for zero-spoiler privacy
+      isLocked: typeof f.isLocked === 'boolean' ? f.isLocked : (f.parentId ?? null) === null,
     }))
     .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt);
 }
@@ -198,6 +200,7 @@ export async function ensureDefaultFoldersSeeded(): Promise<boolean> {
       accentColor: 'champagne',
       icon: 'book-open',
       viewMode: 'bookshelf',
+      isLocked: true,
       sortOrder: 0,
       createdAt: now,
     },
@@ -210,6 +213,7 @@ export async function ensureDefaultFoldersSeeded(): Promise<boolean> {
       accentColor: 'rosewood',
       icon: 'sparkles',
       viewMode: 'masonry',
+      isLocked: true,
       sortOrder: 1,
       createdAt: now + 1,
     },
