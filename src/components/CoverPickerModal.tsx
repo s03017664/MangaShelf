@@ -5,6 +5,7 @@ import { resolveBookPdfSource } from '../services/fileStorage';
 import {
   openPdfFromSource,
   renderPageToCompressedThumb,
+  renderPageToCompressedThumbWithMeta,
   type PDFDocumentProxy,
 } from '../services/pdfEngine';
 
@@ -12,7 +13,12 @@ interface CoverPickerModalProps {
   book: MangaBook;
   isDark: boolean;
   onClose: () => void;
-  onSelectCover: (pageNumber: number, coverThumb: string) => Promise<void>;
+  onSelectCover: (
+    pageNumber: number,
+    coverThumb: string,
+    coverWidth: number,
+    coverHeight: number
+  ) => Promise<void>;
 }
 
 interface LazyThumbTileProps {
@@ -155,8 +161,13 @@ export const CoverPickerModal: React.FC<CoverPickerModalProps> = ({
     if (!pdfDoc || savingPage !== null) return;
     setSavingPage(pageNum);
     try {
-      const highResThumb = await renderPageToCompressedThumb(pdfDoc, pageNum, 400, 0.8);
-      await onSelectCover(pageNum, highResThumb);
+      const { dataUrl, width, height } = await renderPageToCompressedThumbWithMeta(
+        pdfDoc,
+        pageNum,
+        420,
+        0.8
+      );
+      await onSelectCover(pageNum, dataUrl, width, height);
       onClose();
     } catch {
       setError('更新封面失敗，請重試');

@@ -1,12 +1,13 @@
 import React, { useRef, useState } from 'react';
-import { AlertTriangle, Check, ImagePlus, RotateCcw, Trash2, X } from 'lucide-react';
-import type { FolderAccentColor, FolderIconId, MangaBook, MangaFolder } from '../types';
+import { AlertTriangle, BookOpen, Check, ImagePlus, LayoutDashboard, RotateCcw, Trash2, X } from 'lucide-react';
+import type { FolderAccentColor, FolderIconId, FolderViewMode, MangaBook, MangaFolder } from '../types';
 import { FOLDER_ACCENTS, FOLDER_ICONS } from '../constants/folders';
 import { FolderIcon } from './FolderIcon';
 
 interface FolderEditorModalProps {
   mode: 'create' | 'edit';
   parentFolderName: string;
+  defaultViewMode?: FolderViewMode;
   folder?: MangaFolder;
   booksInFolder?: MangaBook[];
   isDark: boolean;
@@ -15,6 +16,7 @@ interface FolderEditorModalProps {
     name: string;
     accentColor: FolderAccentColor;
     icon: FolderIconId;
+    viewMode: FolderViewMode;
     coverBookId: string | null;
     customCover: string | null;
   }) => Promise<void>;
@@ -25,6 +27,7 @@ interface FolderEditorModalProps {
 export const FolderEditorModal: React.FC<FolderEditorModalProps> = ({
   mode,
   parentFolderName,
+  defaultViewMode = 'bookshelf',
   folder,
   booksInFolder = [],
   isDark,
@@ -38,6 +41,7 @@ export const FolderEditorModal: React.FC<FolderEditorModalProps> = ({
     folder?.accentColor ?? 'champagne'
   );
   const [icon, setIcon] = useState<FolderIconId>(folder?.icon ?? 'book-open');
+  const [viewMode, setViewMode] = useState<FolderViewMode>(folder?.viewMode ?? defaultViewMode);
   const [coverBookId, setCoverBookId] = useState<string | null>(folder?.coverBookId ?? null);
   const [customCover, setCustomCover] = useState<string | null>(folder?.customCover ?? null);
 
@@ -79,6 +83,7 @@ export const FolderEditorModal: React.FC<FolderEditorModalProps> = ({
       name: trimmed,
       accentColor,
       icon,
+      viewMode,
       coverBookId,
       customCover,
     });
@@ -134,6 +139,47 @@ export const FolderEditorModal: React.FC<FolderEditorModalProps> = ({
                   : 'border-stone-300 bg-white text-stone-900'
               }`}
             />
+          </div>
+
+          {/* Per-Folder View Mode Selector */}
+          <div>
+            <label className="block text-xs font-semibold opacity-75">資料夾專屬檢視模式</label>
+            <div className="mt-2 grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('bookshelf')}
+                className={`flex items-center gap-2.5 rounded-xl border p-2.5 text-left transition ${
+                  viewMode === 'bookshelf'
+                    ? 'border-[#c9a96e] bg-[#c9a96e]/15 ring-1 ring-[#c9a96e]/40'
+                    : isDark
+                      ? 'border-white/10 bg-zinc-900/70'
+                      : 'border-stone-200 bg-white'
+                }`}
+              >
+                <BookOpen className="h-4 w-4 shrink-0 text-[#c9a96e]" />
+                <div>
+                  <p className="text-xs font-bold">質感書架</p>
+                  <p className="text-[10px] opacity-60">適合漫畫與書籍</p>
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('masonry')}
+                className={`flex items-center gap-2.5 rounded-xl border p-2.5 text-left transition ${
+                  viewMode === 'masonry'
+                    ? 'border-[#c9a96e] bg-[#c9a96e]/15 ring-1 ring-[#c9a96e]/40'
+                    : isDark
+                      ? 'border-white/10 bg-zinc-900/70'
+                      : 'border-stone-200 bg-white'
+                }`}
+              >
+                <LayoutDashboard className="h-4 w-4 shrink-0 text-[#c9a96e]" />
+                <div>
+                  <p className="text-xs font-bold">無邊框瀑布流</p>
+                  <p className="text-[10px] opacity-60">適合 AI 圖與畫集</p>
+                </div>
+              </button>
+            </div>
           </div>
 
           {/* Morandi Accent Color */}

@@ -62,26 +62,29 @@ function checkWebPSupport(): boolean {
  * Renders a single PDF page to a compressed WebP/JPEG data URL and immediately
  * frees the offscreen canvas memory (critical for iPad / mobile RAM limits).
  */
-export async function renderPageToCompressedThumb(
+export async function renderPageToCompressedThumbWithMeta(
   pdfDoc: PDFDocumentProxy,
   pageNumber: number,
-  maxWidth = 360,
-  quality = 0.78
-): Promise<string> {
+  maxWidth = 380,
+  quality = 0.8
+): Promise<{ dataUrl: string; width: number; height: number }> {
   const safePage = Math.min(Math.max(1, pageNumber), pdfDoc.numPages);
   const page = await pdfDoc.getPage(safePage);
   const baseViewport = page.getViewport({ scale: 1 });
   const scale = Math.min(maxWidth / baseViewport.width, 1.5);
   const viewport = page.getViewport({ scale });
 
+  const width = Math.max(1, Math.floor(viewport.width));
+  const height = Math.max(1, Math.floor(viewport.height));
+
   const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.floor(viewport.width));
-  canvas.height = Math.max(1, Math.floor(viewport.height));
+  canvas.width = width;
+  canvas.height = height;
 
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) {
     page.cleanup();
-    return '';
+    return { dataUrl: '', width, height };
   }
 
   ctx.fillStyle = '#ffffff';
@@ -90,7 +93,7 @@ export async function renderPageToCompressedThumb(
   try {
     await page.render({ canvasContext: ctx, viewport }).promise;
     const mime = checkWebPSupport() ? 'image/webp' : 'image/jpeg';
-    return canvas.toDataURL(mime, quality);
+    return { dataUrl: canvas.toDataURL(mime, quality), width, height };
   } finally {
     page.cleanup();
     canvas.width = 0;
@@ -98,16 +101,31 @@ export async function renderPageToCompressedThumb(
   }
 }
 
+export async function renderPageToCompressedThumb(
+  pdfDoc: PDFDocumentProxy,
+  pageNumber: number,
+  maxWidth = 360,
+  quality = 0.78
+): Promise<string> {
+  const res = await renderPageToCompressedThumbWithMeta(pdfDoc, pageNumber, maxWidth, quality);
+  return res.dataUrl;
+}
+
 export async function extractPdfMetaAndCover(
   file: Blob,
   coverPage = 1
-): Promise<{ pageCount: number; coverThumb: string }> {
+): Promise<{ pageCount: number; coverThumb: string; coverWidth: number; coverHeight: number }> {
   const pdfDoc = await openPdfFromBlob(file);
   try {
     const pageCount = pdfDoc.numPages;
     const targetCover = Math.min(Math.max(1, coverPage), pageCount);
-    const coverThumb = await renderPageToCompressedThumb(pdfDoc, targetCover, 380, 0.78);
-    return { pageCount, coverThumb };
+    const { dataUrl, width, height } = await renderPageToCompressedThumbWithMeta(
+      pdfDoc,
+      targetCover,
+      420,
+      0.8
+    );
+    return { pageCount, coverThumb: dataUrl, coverWidth: width, coverHeight: height };
   } finally {
     await pdfDoc.destroy();
   }

@@ -14,6 +14,7 @@ import {
   Home,
   Inbox,
   Layers,
+  LayoutDashboard,
   Library,
   Loader2,
   Search,
@@ -38,6 +39,7 @@ import { getDescendantFolderIds } from '../services/db';
 import { BookCard } from './BookCard';
 import { CategoryIcon } from './CategoryIcon';
 import { FolderCard } from './FolderCard';
+import { MasonryBookCard } from './MasonryBookCard';
 
 interface BookshelfViewProps {
   books: MangaBook[];
@@ -52,6 +54,7 @@ interface BookshelfViewProps {
   onSelectFolder: (folderId: string | null) => void;
   onOpenCreateFolder: (parentId: string | null) => void;
   onOpenEditFolder: (folder: MangaFolder) => void;
+  onToggleFolderViewMode: (folder: MangaFolder) => Promise<void>;
   onChangeGridColumns: (cols: number) => void;
   onChangeSort: (field: SortField, direction: SortDirection) => void;
   onTriggerImport: (folderId: string | null) => void;
@@ -95,6 +98,7 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
   onSelectFolder,
   onOpenCreateFolder,
   onOpenEditFolder,
+  onToggleFolderViewMode,
   onChangeGridColumns,
   onChangeSort,
   onTriggerImport,
@@ -283,6 +287,8 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
 
   const isRootHome = viewScope === 'folders' && currentFolderId === null;
   const isInsideFolder = viewScope === 'folders' && currentFolderId !== null;
+  const activeFolder = currentFolderId ? folderMap.get(currentFolderId) ?? null : null;
+  const activeViewMode = isInsideFolder && activeFolder ? activeFolder.viewMode : 'bookshelf';
   const showBooksSection =
     viewScope === 'global' || isInsideFolder || scopedBooks.length > 0 || books.length === 0;
 
@@ -403,6 +409,36 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
           </nav>
 
           <div className="flex items-center gap-1.5">
+            {activeFolder && (
+              <button
+                type="button"
+                onClick={() => void onToggleFolderViewMode(activeFolder)}
+                title={
+                  activeFolder.viewMode === 'masonry'
+                    ? '目前：無邊框相簿瀑布流（點擊切換為質感書架）'
+                    : '目前：質感書架（點擊切換為無邊框相簿瀑布流）'
+                }
+                className={`inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-semibold transition ${
+                  activeFolder.viewMode === 'masonry'
+                    ? 'bg-[#c9a96e]/22 text-[#c9a96e] ring-1 ring-[#c9a96e]/40'
+                    : isDark
+                      ? 'bg-zinc-900 text-zinc-200 ring-1 ring-white/12 hover:bg-zinc-800'
+                      : 'bg-white text-stone-800 ring-1 ring-stone-300 hover:bg-stone-100'
+                }`}
+              >
+                {activeFolder.viewMode === 'masonry' ? (
+                  <>
+                    <LayoutDashboard className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">瀑布流</span>
+                  </>
+                ) : (
+                  <>
+                    <BookOpen className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">書架</span>
+                  </>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onOpenCreateFolder(currentFolderId)}
@@ -817,7 +853,29 @@ export const BookshelfView: React.FC<BookshelfViewProps> = ({
                 </button>
               )}
             </div>
+          ) : activeViewMode === 'masonry' ? (
+            /* Pure Borderless Art-Gallery Masonry Layout */
+            <div
+              className="w-full"
+              style={{
+                columnCount: effectiveCols,
+                columnGap: '8px',
+              }}
+            >
+              {filteredBooks.map((book) => (
+                <MasonryBookCard
+                  key={book.id}
+                  book={book}
+                  selectionMode={selectionMode}
+                  isSelected={selectedIds.has(book.id)}
+                  onOpen={onOpenBook}
+                  onToggleSelect={toggleSelect}
+                  onOpenMenu={onOpenBookMenu}
+                />
+              ))}
+            </div>
           ) : (
+            /* Hardcover Bookshelf Planks Layout */
             <div className="space-y-7">
               {bookRows.map((row, rowIndex) => (
                 <div key={rowIndex} className="relative">

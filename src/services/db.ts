@@ -144,12 +144,27 @@ export async function deleteBook(id: string): Promise<void> {
 export async function getAllFolders(): Promise<MangaFolder[]> {
   const db = await getDB();
   const list = await db.getAll('folders');
+  const byId = new Map(list.map((f) => [f.id, f]));
+
+  const inferDefaultViewMode = (f: MangaFolder): 'bookshelf' | 'masonry' => {
+    if (f.viewMode === 'bookshelf' || f.viewMode === 'masonry') return f.viewMode;
+    let cur: MangaFolder | undefined = f;
+    let guard = 0;
+    while (cur && guard < 20) {
+      if (cur.name.trim().toLowerCase().includes('ai')) return 'masonry';
+      cur = cur.parentId ? byId.get(cur.parentId) : undefined;
+      guard++;
+    }
+    return 'bookshelf';
+  };
+
   return list
     .map((f) => ({
       ...f,
       parentId: f.parentId ?? null,
       accentColor: f.accentColor ?? 'champagne',
       icon: f.icon ?? 'folder',
+      viewMode: inferDefaultViewMode(f),
     }))
     .sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt);
 }
@@ -182,6 +197,7 @@ export async function ensureDefaultFoldersSeeded(): Promise<boolean> {
       customCover: null,
       accentColor: 'champagne',
       icon: 'book-open',
+      viewMode: 'bookshelf',
       sortOrder: 0,
       createdAt: now,
     },
@@ -193,6 +209,7 @@ export async function ensureDefaultFoldersSeeded(): Promise<boolean> {
       customCover: null,
       accentColor: 'rosewood',
       icon: 'sparkles',
+      viewMode: 'masonry',
       sortOrder: 1,
       createdAt: now + 1,
     },

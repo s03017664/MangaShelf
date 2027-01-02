@@ -36,6 +36,7 @@ import type {
   DuplicateResolution,
   FolderAccentColor,
   FolderIconId,
+  FolderViewMode,
   ImportProgress,
   MangaBook,
   MangaCategory,
@@ -280,7 +281,10 @@ export function App() {
       try {
         if ((mode === 'overwrite' || mode === 'restore') && existingBook) {
           const targetCoverPage = existingBook.coverPage || 1;
-          const { pageCount, coverThumb } = await extractPdfMetaAndCover(file, targetCoverPage);
+          const { pageCount, coverThumb, coverWidth, coverHeight } = await extractPdfMetaAndCover(
+            file,
+            targetCoverPage
+          );
           const mergedCats =
             mode === 'restore' &&
             targetCategoryId &&
@@ -297,13 +301,18 @@ export function App() {
             folderId: existingBook.folderId ?? targetFolderId ?? null,
             pageCount,
             coverThumb,
+            coverWidth,
+            coverHeight,
             categoryIds: mergedCats,
             currentPage: Math.min(Math.max(1, existingBook.currentPage || 1), pageCount),
             missingFile: false,
           };
           await putBook(updatedBook);
         } else {
-          const { pageCount, coverThumb } = await extractPdfMetaAndCover(file, 1);
+          const { pageCount, coverThumb, coverWidth, coverHeight } = await extractPdfMetaAndCover(
+            file,
+            1
+          );
           const bookId = generateId();
           const baseTitle = stripPdfExtension(file.name);
           const finalTitle =
@@ -325,6 +334,8 @@ export function App() {
             categoryIds: targetCategoryId ? [targetCategoryId] : [],
             coverPage: 1,
             coverThumb,
+            coverWidth,
+            coverHeight,
             addedAt: Date.now() + i,
             lastReadAt: null,
             missingFile: false,
@@ -611,7 +622,14 @@ export function App() {
     parentId: string | null;
     accentColor: FolderAccentColor;
     icon: FolderIconId;
+    viewMode?: FolderViewMode;
   }): Promise<MangaFolder> => {
+    const parentFolder = data.parentId ? folders.find((f) => f.id === data.parentId) : undefined;
+    const resolvedViewMode: FolderViewMode =
+      data.viewMode ??
+      parentFolder?.viewMode ??
+      (data.name.trim().toLowerCase().includes('ai') ? 'masonry' : 'bookshelf');
+
     const newFolder: MangaFolder = {
       id: generateId(),
       name: data.name,
@@ -620,6 +638,7 @@ export function App() {
       customCover: null,
       accentColor: data.accentColor,
       icon: data.icon,
+      viewMode: resolvedViewMode,
       sortOrder: folders.length,
       createdAt: Date.now(),
     };
@@ -634,11 +653,19 @@ export function App() {
       name: string;
       accentColor: FolderAccentColor;
       icon: FolderIconId;
+      viewMode: FolderViewMode;
       coverBookId: string | null;
       customCover: string | null;
     }
   ) => {
     const updated: MangaFolder = { ...folder, ...data };
+    await putFolder(updated);
+    setFolders((prev) => prev.map((f) => (f.id === folder.id ? updated : f)));
+  };
+
+  const handleToggleFolderViewMode = async (folder: MangaFolder) => {
+    const nextMode: FolderViewMode = folder.viewMode === 'masonry' ? 'bookshelf' : 'masonry';
+    const updated: MangaFolder = { ...folder, viewMode: nextMode };
     await putFolder(updated);
     setFolders((prev) => prev.map((f) => (f.id === folder.id ? updated : f)));
   };
@@ -877,6 +904,7 @@ export function App() {
         onSelectFolder={setCurrentFolderId}
         onOpenCreateFolder={(parentId) => setFolderEditorState({ mode: 'create', parentId })}
         onOpenEditFolder={(folder) => setFolderEditorState({ mode: 'edit', folder })}
+        onToggleFolderViewMode={handleToggleFolderViewMode}
         onChangeGridColumns={(cols) =>
           void handleUpdateSettings({ ...settings, gridColumns: cols })
         }
@@ -937,6 +965,13 @@ export function App() {
                 : '藏書閣根目錄'
           }
           folder={folderEditorState.mode === 'edit' ? folderEditorState.folder : undefined}
+          defaultViewMode={
+            folderEditorState.mode === 'create'
+              ? folderEditorState.parentId
+                ? folders.find((f) => f.id === folderEditorState.parentId)?.viewMode ?? 'bookshelf'
+                : 'bookshelf'
+              : folderEditorState.folder.viewMode
+          }
           booksInFolder={
             folderEditorState.mode === 'edit'
               ? books.filter((b) =>
@@ -955,6 +990,7 @@ export function App() {
                 parentId: folderEditorState.parentId,
                 accentColor: data.accentColor,
                 icon: data.icon,
+                viewMode: data.viewMode,
               });
             } else {
               await handleUpdateFolder(folderEditorState.folder, data);
@@ -1033,11 +1069,13 @@ export function App() {
           book={coverPickerBook}
           isDark={isDark}
           onClose={() => setCoverPickerBook(null)}
-          onSelectCover={async (pageNumber, coverThumb) => {
+          onSelectCover={async (pageNumber, coverThumb, coverWidth, coverHeight) => {
             await handleSaveBook({
               ...coverPickerBook,
               coverPage: pageNumber,
               coverThumb,
+              coverWidth,
+              coverHeight,
             });
           }}
         />

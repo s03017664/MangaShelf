@@ -52,6 +52,8 @@ export type FolderIconId =
   | 'archive'
   | 'compass';
 
+export type FolderViewMode = 'bookshelf' | 'masonry';
+
 export interface MangaFolder {
   id: string;
   name: string;
@@ -61,6 +63,8 @@ export interface MangaFolder {
   customCover?: string | null;
   accentColor: FolderAccentColor;
   icon: FolderIconId;
+  /** Per-folder display style: 'bookshelf' (hardcover shelf) or 'masonry' (borderless gallery) */
+  viewMode: FolderViewMode;
   sortOrder: number;
   createdAt: number;
 }
@@ -82,6 +86,9 @@ export interface MangaBook {
   categoryIds: string[];
   coverPage: number;
   coverThumb: string; // Compressed WebP/JPEG data URL
+  /** Original aspect-preserving thumbnail dimensions for zero-jump masonry layout */
+  coverWidth?: number;
+  coverHeight?: number;
   addedAt: number;
   lastReadAt: number | null;
   /** True when restored from JSON backup before the user re-imports the matching PDF file */
